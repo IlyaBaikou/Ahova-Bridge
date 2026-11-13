@@ -29,9 +29,15 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
 - persistent mount identity validation so a missing or replaced disk fails closed;
 - reserved Bridge metadata paths that control-plane jobs cannot read, overwrite, or delete;
 - a per-installation setup token, stored owner-only in Bridge state and delivered through the
-  operator's own shell (installer, `ahova-bridge open`/`token`, container log), is required before the
-  wizard issues its session nonce; a loopback Host header alone grants nothing, because any local
-  process, and any LAN client of a port published beyond loopback, can send one;
+  operator's own shell (installer, `ahova-bridge open`/`token`), is required before the wizard issues
+  a session; a loopback Host header alone grants nothing, because any local process, and any LAN
+  client of a port published beyond loopback, can send one. The token is persistent — it stays valid
+  until `ahova-bridge token --rotate` — so it is never written to logs or installer output, and the
+  browser keeps only the session it was exchanged for: valid for eight hours or until Bridge
+  restarts, held in the tab's session storage, gone when the tab closes;
+- the installation credential is bound to the Ahova service address that paired it; the wizard
+  refuses to change that address while paired, and a changed environment or settings file makes
+  Bridge stop rather than send the secret to the new host;
 - the session nonce is required for every wizard mutation and for status and diagnostics; loopback-only
   Docker port binding remains the documented deployment, and reaching setup from a non-local address
   raises a best-effort warning;
@@ -43,7 +49,8 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
   `nosniff`;
 - crash-safe local job receipts so a failed completion request cannot repeat a write or model call;
   read and inspect results are never written to a receipt, a receipt holding model output is erased
-  within about ten minutes, and write/delete receipts hold only a path, size, and checksum;
+  ten minutes after it was written (the sweep runs every five minutes, so within about fifteen),
+  and write/delete receipts hold only a path, size, and checksum;
 - a repeated write of identical bytes reports the stored file instead of failing, so a lost completion
   cannot strand a family file without a record; different bytes at the same path are still refused;
 - the Ahova control plane relays job content only while a job is in flight: it erases a payload when the
@@ -74,10 +81,18 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
   verify` before installing. Release archives are not separately signed with an offline key.
 - Helper scripts installed before verified updates existed still run `docker compose pull` against
   `latest` until they are replaced by reinstalling.
-- The setup token protects against other local users, other LAN devices, and cross-origin or
-  DNS-rebinding browser requests. It does not protect against someone who can already read Bridge's
-  state volume, container logs, or the browser profile that stored the token; such a party already
-  controls the installation.
+- The setup token protects against other LAN devices, cross-origin or DNS-rebinding browser
+  requests, and local programs that cannot read Bridge's state. It does not protect against someone
+  who can read the state volume or run `docker` on the host, or who controls the operator's browser
+  profile while a session is open; such a party already controls the installation.
+- Protection from other local users of a shared computer is partial. On macOS and Linux the helper
+  hands the token to the browser through a private file that is removed after twenty seconds, so
+  it does not appear in the process list. On Windows it is passed as a browser argument, which
+  administrators and the same user's processes can read, and a browser may record the opened
+  address before the page removes the token from it. On a shared machine, paste the token from
+  `ahova-bridge token` instead and rotate it if it may have been seen.
+- `ahova-bridge update <tag>` refuses a release from before the setup token unless
+  `--allow-unprotected` is given; installing one deliberately removes this protection.
 - Exposure detection relies on the client address seen inside the container and is blind behind Docker
   Desktop or a userland proxy.
 

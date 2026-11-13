@@ -24,9 +24,12 @@ The setup page is locked so that only someone with access to this machine can ch
 
 1. Run `./ahova-bridge open` (`.\ahova-bridge.ps1 open`); it opens the page already unlocked.
 2. Or run `./ahova-bridge token` and paste the value.
-3. With a helper installed before setup tokens existed, find the line `Setup token:` in
-   `./ahova-bridge logs 1000`, or run `./ahova-bridge update` to get the current helper.
-4. If the token may have been seen by someone else, run `./ahova-bridge token --rotate`.
+3. With a helper installed before setup tokens existed, run this in the installation folder and
+   paste the value, or reinstall with the one-line installer to get the current helper:
+   `docker compose exec -T bridge cat /var/lib/ahova-bridge/setup-token`
+4. The page asks again after eight hours, after Bridge restarts, and in a new browser tab. That is
+   expected: the browser keeps a temporary session, never the token itself.
+5. If the token may have been seen by someone else, run `./ahova-bridge token --rotate`.
 
 ## Bridge page does not open
 
@@ -93,8 +96,9 @@ the configured policy allows upload again.
 - Recent logs: `./ahova-bridge logs 100`
 - Safe diagnostic JSON: **Download safe diagnostics** in the local wizard
 
-Diagnostics intentionally omit prompts, responses, model names, endpoints, paths, file names,
-credentials, and tokens. Never send `.env`, state archives, passwords, access keys, pairing codes, or
+Logs and diagnostics intentionally omit prompts, responses, model names, endpoints, paths, file names,
+credentials, and tokens, including the setup token. The output of `./ahova-bridge token` and any
+address containing `#setup-token=` are secrets: never paste them into a support request. Never send `.env`, state archives, passwords, access keys, pairing codes, or
 family files to support.
 
 ## Report a reproducible problem

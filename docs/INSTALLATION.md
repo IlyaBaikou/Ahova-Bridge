@@ -29,7 +29,7 @@ The installer resolves the latest stable GitHub release, downloads its operator 
 the archive with the SHA-256 published in the same release. Only a matching archive is unpacked into
 `./ahova-bridge`. The installer then writes the release's container image (tag and digest) to `.env`,
 pulls exactly that image, starts Bridge, and opens [http://127.0.0.1:7433](http://127.0.0.1:7433) with the
-setup token already supplied. A missing or different checksum stops the installation before any file is
+setup token already supplied. The token is not printed, so installer output is safe to share. A missing or different checksum stops the installation before any file is
 written or any container is started.
 
 To require a hash you obtained through another channel (for example from the release page on a different
@@ -80,10 +80,10 @@ change the configuration, pair, or unpair. You normally never type it:
 
 - the installer opens the page with the token already supplied;
 - `./ahova-bridge open` (`.\ahova-bridge.ps1 open`) does the same later;
-- `./ahova-bridge token` prints it for pasting, and it is written to the container log at start
-  (`./ahova-bridge logs`);
-- `./ahova-bridge token --rotate` replaces it. The browser remembers the token it used; after a rotation
-  run `open` again.
+- `./ahova-bridge token` prints it for pasting. It is never written to the container log;
+- the token stays valid until `./ahova-bridge token --rotate` replaces it. The browser does not keep
+  it: it holds a temporary session that ends after eight hours, when Bridge restarts, or when the tab
+  closes. Run `open` again whenever the page asks.
 
 Open the page and complete all four steps:
 

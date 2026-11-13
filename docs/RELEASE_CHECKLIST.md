@@ -9,6 +9,10 @@
   names the published image digest; `sh scripts/test-install.sh` is green.
 - A clean install and `ahova-bridge update` from the previous release both end with
   `AHOVA_BRIDGE_IMAGE=...@sha256:<published digest>` in `.env`, and a modified archive is refused.
+- Container logs and installer output (success and failure) contain no setup token; a reloaded tab
+  stays unlocked and a new tab asks again.
+- `update` to a tag from before the setup token is refused without `--allow-unprotected`, and an edited
+  `compose.yaml` is saved as `compose.yaml.bak`.
 - The setup page asks for the setup token in a fresh browser profile and unlocks through
   `ahova-bridge open`.
 - The release tag is semantic, immutable, and created from reviewed `main`.

@@ -8,6 +8,7 @@ network and data surface rather than asking the family to trust a remote adminis
 - Bridge makes outbound connections to Ahova.
 - The setup page is published on `127.0.0.1` only and unlocks only with a setup token kept in Bridge's
   protected state, so neither another local program nor another device can reconfigure or pair it.
+  The token never appears in logs, and the browser keeps only a temporary session, not the token.
 - The setup page cannot be framed, runs only its own script, and never returns saved secrets.
 - No public IP, router port, inbound tunnel, or Kubernetes ingress is required.
 - A remote server should use a temporary SSH tunnel for setup.

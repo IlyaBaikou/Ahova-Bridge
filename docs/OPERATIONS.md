@@ -6,7 +6,9 @@ service to the public internet as part of an operations workaround.
 ## Setup access
 
 The wizard, status, diagnostics, configuration, and pairing endpoints require the setup token
-(`./ahova-bridge token`). Publish the port on loopback only: `127.0.0.1:7433:7433` in Compose or
+(`./ahova-bridge token`). The token stays valid until `./ahova-bridge token --rotate`; it is never
+written to container logs. The browser exchanges it for a session that lasts eight hours or until
+Bridge restarts and is forgotten when the tab closes. Publish the port on loopback only: `127.0.0.1:7433:7433` in Compose or
 `docker run -p 127.0.0.1:7433:7433`. NAS container managers often default to all interfaces; change the
 host address there. If a request reaches setup from an address that is neither this machine nor the
 container gateway, Bridge logs a warning and the wizard shows one. Docker Desktop and userland proxies
@@ -76,7 +78,8 @@ installation. Do not restore an old credential over a newer active installation.
   Bridge answers it from the receipt without repeating the work. Receipts older than the configured
   retention period are removed because the corresponding bounded lease is no longer executable.
   Receipts never contain file bytes: reads are not recorded at all, and a receipt that holds local model
-  output is erased within about ten minutes.
+  output is erased ten minutes after it was written, at the next five-minute sweep (so within about
+  fifteen minutes).
 - Disk full: stop Bridge, free capacity outside the mounted family content, verify the mount, then start
   again. Do not delete credential or receipt files selectively.
 
@@ -85,5 +88,10 @@ installation. Do not restore an old credential over a newer active installation.
 Back up state, then run `./ahova-bridge update` (latest stable) or `./ahova-bridge update <tag>`. The
 helper verifies the release archive's SHA-256, pins the release's image tag and digest in `.env`, pulls
 exactly that image, and recreates the container; a failed verification leaves the current pin untouched.
-Then check readiness. To roll back, name the previous tag. Roll back the image without rolling back state unless the release
+If the image cannot be pulled or started, the previous pin, `compose.yaml`, and helper are restored.
+`update` replaces `compose.yaml` with the release's file; when yours differs it is saved first as
+`compose.yaml.bak` and the helper says so — re-apply local changes from that copy.
+Then check readiness. To roll back, name the previous tag. A release from before the setup token leaves
+the setup page open to every local program, so `update` refuses it unless you add
+`--allow-unprotected`. Roll back the image without rolling back state unless the release
 notes explicitly require it. Never cross a major protocol version without its migration guide.
