@@ -64,7 +64,8 @@ provider's snapshot or versioning tools.
 
 ## Can I run Bridge on a remote server?
 
-Yes. Use SSH and a temporary localhost tunnel for setup. Normal work uses outbound HTTPS.
+Yes. Use SSH and a temporary localhost tunnel for setup, and paste the setup token printed by
+`./ahova-bridge token` on the server. Normal work uses outbound HTTPS.
 
 ## Can I pair one Bridge with several families?
 
@@ -78,7 +79,11 @@ time.
 
 ## How do I update Bridge?
 
-Run `./ahova-bridge update`, then `./ahova-bridge doctor`. Use the `.ps1` helper on Windows.
+Run `./ahova-bridge update`, then `./ahova-bridge doctor`. Use the `.ps1` helper on Windows. The update
+downloads the latest stable release, verifies its SHA-256, and pins that release's container image; if
+verification fails nothing changes. A helper installed before verified updates existed still pulls the
+`latest` image once; that update does not replace the helper itself, so reinstall with the one-line
+installer (your `.env`, state, and files are kept) to get the verified updater.
 
 ## How do I remove Bridge?
 

@@ -16,7 +16,17 @@ On Windows:
 .\ahova-bridge.ps1 doctor
 ```
 
-Then open [http://127.0.0.1:7433](http://127.0.0.1:7433) and read the card that needs attention.
+Then run `./ahova-bridge open` and read the card that needs attention.
+
+## The page asks for a setup token
+
+The setup page is locked so that only someone with access to this machine can change Bridge.
+
+1. Run `./ahova-bridge open` (`.\ahova-bridge.ps1 open`); it opens the page already unlocked.
+2. Or run `./ahova-bridge token` and paste the value.
+3. With a helper installed before setup tokens existed, find the line `Setup token:` in
+   `./ahova-bridge logs 1000`, or run `./ahova-bridge update` to get the current helper.
+4. If the token may have been seen by someone else, run `./ahova-bridge token --rotate`.
 
 ## Bridge page does not open
 

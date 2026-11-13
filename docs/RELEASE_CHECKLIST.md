@@ -5,7 +5,12 @@
 - The image builds for `linux/amd64` and `linux/arm64`.
 - macOS/Linux and Windows installers produce a clean local folder, preserve an existing `.env`, and
   open only the loopback setup page.
-- The release contains the operator archive and matching SHA-256 checksum.
+- The release contains the operator archive and matching SHA-256 checksum; the archive's `release.env`
+  names the published image digest; `sh scripts/test-install.sh` is green.
+- A clean install and `ahova-bridge update` from the previous release both end with
+  `AHOVA_BRIDGE_IMAGE=...@sha256:<published digest>` in `.env`, and a modified archive is refused.
+- The setup page asks for the setup token in a fresh browser profile and unlocks through
+  `ahova-bridge open`.
 - The release tag is semantic, immutable, and created from reviewed `main`.
 - Registry provenance and SBOM attestations exist for the published digest.
 - A clean machine completes setup, pairing, AI-only, storage-only, and combined smoke tests.

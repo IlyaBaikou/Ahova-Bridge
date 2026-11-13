@@ -6,7 +6,9 @@ network and data surface rather than asking the family to trust a remote adminis
 ## Network boundary
 
 - Bridge makes outbound connections to Ahova.
-- The setup page binds to `127.0.0.1` only.
+- The setup page is published on `127.0.0.1` only and unlocks only with a setup token kept in Bridge's
+  protected state, so neither another local program nor another device can reconfigure or pair it.
+- The setup page cannot be framed, runs only its own script, and never returns saved secrets.
 - No public IP, router port, inbound tunnel, or Kubernetes ingress is required.
 - A remote server should use a temporary SSH tunnel for setup.
 - Local AI and NAS services should remain on a trusted host or private network.
@@ -26,7 +28,8 @@ arbitrary command or shell interface.
 
 - Pairing uses a short-lived, one-time code.
 - The installation credential stays in the protected Bridge state volume.
-- WebDAV and S3 secrets are never returned by the wizard.
+- WebDAV and S3 secrets are never returned by the wizard, and are discarded rather than reused when the
+  storage endpoint or account changes.
 - Unpairing revokes the installation remotely when Ahova is available.
 - Forced local removal clearly requires later remote revocation.
 

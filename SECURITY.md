@@ -11,5 +11,7 @@ During public preview, the current minor release receives security fixes. A crit
 backported to the immediately previous minor for 30 days after the new minor ships. `latest` always
 points to the newest stable tag; preview and release-candidate tags never move `latest`.
 
-Published images include registry provenance and an SBOM. Installations that require reproducibility
-should pin the immutable digest shown by the release rather than relying on a mutable tag.
+Published images include registry provenance and an SBOM, and each release's operator archive carries a
+SHA-256 checksum and a build-provenance attestation. The installer and `ahova-bridge update` verify the
+archive checksum and pin the immutable image digest recorded in that archive; they do not run the
+mutable `latest` tag. A hand-made Compose setup should set `AHOVA_BRIDGE_IMAGE` to a release digest.

@@ -3,6 +3,16 @@
 Ahova Bridge makes only outbound connections. Do not expose the wizard, local model, or mounted NAS
 service to the public internet as part of an operations workaround.
 
+## Setup access
+
+The wizard, status, diagnostics, configuration, and pairing endpoints require the setup token
+(`./ahova-bridge token`). Publish the port on loopback only: `127.0.0.1:7433:7433` in Compose or
+`docker run -p 127.0.0.1:7433:7433`. NAS container managers often default to all interfaces; change the
+host address there. If a request reaches setup from an address that is neither this machine nor the
+container gateway, Bridge logs a warning and the wizard shows one. Docker Desktop and userland proxies
+hide the real client address, so the absence of that warning is not proof of a loopback-only binding.
+Rotate the token with `./ahova-bridge token --rotate` if it may have been seen.
+
 ## Health model
 
 - `/health/live` proves the process can answer locally. It is suitable for container restart policy.
@@ -69,6 +79,8 @@ installation. Do not restore an old credential over a newer active installation.
 
 ## Upgrade and rollback
 
-Use a stable semantic-version tag or immutable digest. Back up state, pull the target image, recreate
-the container, then check readiness. Roll back the image without rolling back state unless the release
+Back up state, then run `./ahova-bridge update` (latest stable) or `./ahova-bridge update <tag>`. The
+helper verifies the release archive's SHA-256, pins the release's image tag and digest in `.env`, pulls
+exactly that image, and recreates the container; a failed verification leaves the current pin untouched.
+Then check readiness. To roll back, name the previous tag. Roll back the image without rolling back state unless the release
 notes explicitly require it. Never cross a major protocol version without its migration guide.

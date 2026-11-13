@@ -25,9 +25,27 @@ Open Terminal in the parent folder where the Bridge installation should live, th
 curl -fsSL https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge/main/scripts/install.sh | sh
 ```
 
-The installer resolves the latest stable GitHub release, creates `./ahova-bridge`, downloads its Compose
-files, pulls the stable image, starts Bridge, and opens
-[http://127.0.0.1:7433](http://127.0.0.1:7433).
+The installer resolves the latest stable GitHub release, downloads its operator archive, and compares
+the archive with the SHA-256 published in the same release. Only a matching archive is unpacked into
+`./ahova-bridge`. The installer then writes the release's container image (tag and digest) to `.env`,
+pulls exactly that image, starts Bridge, and opens [http://127.0.0.1:7433](http://127.0.0.1:7433) with the
+setup token already supplied. A missing or different checksum stops the installation before any file is
+written or any container is started.
+
+To require a hash you obtained through another channel (for example from the release page on a different
+device), set it explicitly; the installer then ignores the downloaded checksum file:
+
+```bash
+AHOVA_BRIDGE_VERSION=v0.2.0 AHOVA_BRIDGE_SHA256=<64 hex characters> \
+  sh -c 'curl -fsSL https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge/main/scripts/install.sh | sh'
+```
+
+The checksum and the archive come from the same GitHub release, and the installer script itself is
+fetched from the repository: this detects a corrupted or substituted download and binds the installed
+files to one image digest, but it does not protect against a compromised repository or maintainer
+account. Release archives and images also carry build-provenance attestations; verify them with
+`gh attestation verify ahova-bridge-<tag>.tar.gz --repo IlyaBaikou/Ahova-Bridge` when you need that
+assurance, or read the script before running it.
 
 To use another installation folder:
 
@@ -56,7 +74,18 @@ irm https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge/main/scripts/insta
 
 ## Complete the local wizard
 
-Open [http://127.0.0.1:7433](http://127.0.0.1:7433) and complete all four steps:
+The wizard is locked. It opens only with the **setup token**, a random value kept in Bridge's
+owner-only state volume, so another program on the computer or another device on the network cannot
+change the configuration, pair, or unpair. You normally never type it:
+
+- the installer opens the page with the token already supplied;
+- `./ahova-bridge open` (`.\ahova-bridge.ps1 open`) does the same later;
+- `./ahova-bridge token` prints it for pasting, and it is written to the container log at start
+  (`./ahova-bridge logs`);
+- `./ahova-bridge token --rotate` replaces it. The browser remembers the token it used; after a rotation
+  run `open` again.
+
+Open the page and complete all four steps:
 
 1. **Choose capabilities.** Enable private AI, family storage, or both.
 2. **Connect services.** Select **Find local AI** to discover Ollama or LM Studio and choose a model.
@@ -116,7 +145,8 @@ A ready installation confirms:
 4. every enabled AI or storage capability.
 
 You can also open `http://127.0.0.1:7433/health/live` for process health and
-`http://127.0.0.1:7433/health/ready` for complete readiness.
+`http://127.0.0.1:7433/health/ready` for complete readiness. Readiness does not contact WebDAV or S3 on
+request; it reports what the worker last observed (refreshed with every heartbeat).
 
 ## Finish setup in Ahova
 
@@ -136,30 +166,30 @@ interface. On your own computer, create a temporary tunnel:
 ssh -L 7433:127.0.0.1:7433 user@your-server
 ```
 
-Keep that terminal open, then visit [http://127.0.0.1:7433](http://127.0.0.1:7433) locally and complete
-the wizard. Close the tunnel when setup is finished. Normal Bridge work uses outbound HTTPS and does not
+Keep that terminal open, run `./ahova-bridge token` on the server, then visit
+[http://127.0.0.1:7433](http://127.0.0.1:7433) locally, paste the setup token, and complete the wizard. Close the tunnel when setup is finished. Normal Bridge work uses outbound HTTPS and does not
 need the tunnel.
 
 ## Choose a release channel
 
-The one-line installer resolves the newest stable release from GitHub, and the default image follows
-the stable `latest` tag. To deliberately pin a release, set `AHOVA_BRIDGE_VERSION` before installation
-and set the corresponding container image in `.env`, for example:
+The one-line installer resolves the newest stable release from GitHub. Whatever release is installed,
+the installer records it in `.env`:
 
 ```dotenv
-AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:0.1.0
+AHOVA_BRIDGE_VERSION=v0.2.0
+AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:0.2.0@sha256:<digest of that release>
 ```
 
-Then recreate the container:
+`compose.yaml` runs exactly that image. Releases published before digests were recorded are pinned to
+their version tag instead. To install a specific release, set `AHOVA_BRIDGE_VERSION` before running the
+installer; to move later, run `./ahova-bridge update` (latest stable) or `./ahova-bridge update v0.2.0`.
+Both verify the release archive before changing anything and leave the current pin in place on failure.
 
-```bash
-docker compose pull
-docker compose up -d
-./ahova-bridge doctor
-```
+An installation made by hand without `AHOVA_BRIDGE_IMAGE` in `.env` falls back to the `latest` tag; set
+the variable to a release digest to avoid that.
 
-Review release notes before changing major versions. Release archives include a SHA-256 checksum; the
-published container supports Linux `amd64` and `arm64`.
+Review release notes before changing major versions. The published container supports Linux `amd64` and
+`arm64`.
 
 ## Update, back up, or remove
 

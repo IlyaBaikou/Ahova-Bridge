@@ -28,9 +28,23 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
   requests, and no credential-bearing URLs for WebDAV/S3 storage;
 - persistent mount identity validation so a missing or replaced disk fails closed;
 - reserved Bridge metadata paths that control-plane jobs cannot read, overwrite, or delete;
-- same-origin setup nonce for every local wizard mutation and loopback-only Docker port binding;
+- a per-installation setup token, stored owner-only in Bridge state and delivered through the
+  operator's own shell (installer, `ahova-bridge open`/`token`, container log), is required before the
+  wizard issues its session nonce; a loopback Host header alone grants nothing, because any local
+  process, and any LAN client of a port published beyond loopback, can send one;
+- the session nonce is required for every wizard mutation and for status and diagnostics; loopback-only
+  Docker port binding remains the documented deployment, and reaching setup from a non-local address
+  raises a best-effort warning;
+- saved WebDAV/S3 secrets are reused only for the same provider, endpoint, and account; any other
+  change requires the secret again, so configuration access cannot redirect a saved credential;
+- unauthenticated health endpoints never start credentialed outbound requests; they report the
+  worker's last observation;
+- the wizard is served with a hash-based Content-Security-Policy, `frame-ancestors 'none'`, and
+  `nosniff`;
 - crash-safe local job receipts so a failed completion request cannot repeat a write or model call;
 - job-expiry cancellation propagated into local AI and storage work;
+- unexpected model, storage, or job input fails that one job with a safe code and never stops the
+  worker; model and WebDAV/S3 responses are read with hard size limits rather than buffered whole;
 - local unpair revokes the server installation before erasing its credential; an unavailable control
   plane leaves the credential in place unless the operator explicitly confirms a local-only reset, which
   is shown with a required follow-up server-revocation warning;
@@ -39,8 +53,27 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
 - diagnostic output is content-redacted and excludes paths, models, endpoints, tokens, and job payloads;
 - saved remote-storage secrets are owner-readable, never returned by the setup API after saving, and
   never emitted by health or diagnostics;
-- signed releases, checksums, SBOM, compatibility checks, and manual rollback;
+- release operator archives with a published SHA-256 that the installer and `ahova-bridge update`
+  verify before changing anything, failing closed; the container image pinned by digest per release;
+  image and archive build-provenance attestations and an SBOM; compatibility checks and manual rollback;
 - no automatic paid-cloud fallback and no managed Smart Action charge for local AI.
+
+## Known limits
+
+- The one-line installer is itself fetched from this repository over HTTPS, and the checksum it checks
+  is published in the same GitHub release as the archive. Verification detects corruption, a swapped
+  asset, and drift between the installed files and the pinned image; it does not defend against a
+  compromised repository, release, or maintainer account. Operators who need that can supply
+  `AHOVA_BRIDGE_SHA256` from an independent channel or verify the attestation with `gh attestation
+  verify` before installing. Release archives are not separately signed with an offline key.
+- Helper scripts installed before verified updates existed still run `docker compose pull` against
+  `latest` until they are replaced by reinstalling.
+- The setup token protects against other local users, other LAN devices, and cross-origin or
+  DNS-rebinding browser requests. It does not protect against someone who can already read Bridge's
+  state volume, container logs, or the browser profile that stored the token; such a party already
+  controls the installation.
+- Exposure detection relies on the client address seen inside the container and is blind behind Docker
+  Desktop or a userland proxy.
 
 ## Explicit non-goals
 

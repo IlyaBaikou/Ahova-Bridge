@@ -35,11 +35,15 @@ The installer:
 1. verifies Docker and Compose;
 2. resolves the newest stable Ahova Bridge release;
 3. creates an `ahova-bridge` folder;
-4. starts the container;
-5. opens [http://127.0.0.1:7433](http://127.0.0.1:7433).
+4. downloads the release files, checks them against the release's SHA-256, and pins that release's
+   container image;
+5. starts the container;
+6. opens [http://127.0.0.1:7433](http://127.0.0.1:7433), already unlocked.
 
-The setup page is available only on the Bridge machine. Do not publish port `7433` through a router or
-public reverse proxy.
+The setup page is available only on the Bridge machine and only with the **setup token** stored in
+Bridge's protected state. The installer and `./ahova-bridge open` supply it automatically. If the page
+asks for it, run `./ahova-bridge open`, or paste the value printed by `./ahova-bridge token`. Do not
+publish port `7433` through a router or public reverse proxy.
 
 ## 3. Complete the wizard
 
@@ -102,7 +106,8 @@ Run the installer over SSH. Keep the setup page private with a temporary tunnel:
 ssh -L 7433:127.0.0.1:7433 user@your-server
 ```
 
-Open `http://127.0.0.1:7433` on your computer, finish setup, then close the tunnel. Normal Bridge work
+Run `./ahova-bridge token` on the server, open `http://127.0.0.1:7433` on your computer, paste the setup
+token, finish setup, then close the tunnel. Normal Bridge work
 uses outbound HTTPS and does not need the tunnel.
 
 ## Next steps

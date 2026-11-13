@@ -51,7 +51,9 @@ unexpectedly points to another disk.
 4. Enter the exact folder endpoint, username, and password or app password.
 5. Select **Save and test**.
 
-Leaving the password empty during a later edit keeps the saved secret. The wizard never returns it.
+Leaving the password empty during a later edit keeps the saved secret only while the endpoint and
+username are unchanged. Change either and Bridge asks for the password again instead of sending the saved
+one to a different server. The wizard never returns it.
 
 ## S3 / MinIO
 
