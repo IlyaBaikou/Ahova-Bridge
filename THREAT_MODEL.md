@@ -37,7 +37,9 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
   restarts, held in the tab's session storage, gone when the tab closes;
 - the installation credential is bound to the Ahova service address that paired it; the wizard
   refuses to change that address while paired, and a changed environment or settings file makes
-  Bridge stop rather than send the secret to the new host;
+  Bridge stop rather than send the secret to the new host. A credential paired by an earlier
+  version recorded no address; it is bound to the address configured at its first start on this
+  version, before the secret is used, so an address changed before that upgrade is not detected;
 - the session nonce is required for every wizard mutation and for status and diagnostics; loopback-only
   Docker port binding remains the documented deployment, and reaching setup from a non-local address
   raises a best-effort warning;
@@ -92,7 +94,10 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
   address before the page removes the token from it. On a shared machine, paste the token from
   `ahova-bridge token` instead and rotate it if it may have been seen.
 - `ahova-bridge update <tag>` refuses a release from before the setup token unless
-  `--allow-unprotected` is given; installing one deliberately removes this protection.
+  `--allow-unprotected` is given, and the installers refuse such a tag in `AHOVA_BRIDGE_VERSION` unless
+  `AHOVA_BRIDGE_ALLOW_UNPROTECTED=true` is set; installing one deliberately removes this protection.
+  An installer run without a version installs the latest stable release whatever it is, with a
+  warning if that release still predates the setup token.
 - Exposure detection relies on the client address seen inside the container and is blind behind Docker
   Desktop or a userland proxy.
 

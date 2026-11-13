@@ -74,23 +74,26 @@ internal sealed class BridgeWorker(
         }
         var credential = await credentialStore.ReadAsync(cancellationToken);
         if (credential is null || string.IsNullOrWhiteSpace(settings.ControlPlaneBaseUrl)) return;
+        if (credential.ControlPlaneBaseUrl is null)
+        {
+            // Paired by an earlier version, which did not record the service address.
+            // Bind the credential to the configured address now, before the secret is
+            // used at all, so a later change of that address can never redirect it. The
+            // address in effect at this first start is the one the earlier version was
+            // already sending the secret to.
+            credential = credential with
+            {
+                ControlPlaneBaseUrl = InstallationCredential.NormalizeControlPlane(
+                    settings.ControlPlaneBaseUrl),
+            };
+            await credentialStore.SaveAsync(credential, cancellationToken);
+        }
         if (nextHeartbeatAt <= DateTimeOffset.UtcNow)
         {
             await controlPlane.SendHeartbeatAsync(credential,
                 new BridgeHeartbeatRequest(runtimeState.Version, runtimeState.Capabilities,
                     DateTimeOffset.UtcNow), cancellationToken);
             runtimeState.ReportControlPlaneContact(DateTimeOffset.UtcNow);
-            if (credential.ControlPlaneBaseUrl is null)
-            {
-                // Paired by an earlier version: bind the credential to the service that
-                // has just accepted it.
-                credential = credential with
-                {
-                    ControlPlaneBaseUrl = InstallationCredential.NormalizeControlPlane(
-                        settings.ControlPlaneBaseUrl),
-                };
-                await credentialStore.SaveAsync(credential, cancellationToken);
-            }
             // Keeps the unauthenticated readiness endpoint current without letting its
             // callers trigger credentialed storage requests themselves.
             await runtimeState.SnapshotAsync(HealthProbe.Fresh, cancellationToken);

@@ -189,6 +189,83 @@ public sealed class UntrustedDependencyTests : IDisposable
         Assert.False(worker.ExecuteTask!.IsFaulted);
     }
 
+    [Fact]
+    public async Task CredentialFromAnEarlierVersionIsBoundToItsServiceBeforeTheSecretIsUsed()
+    {
+        using var configuration = Configuration("ollama", "mounted");
+        var credentials = new RecordingCredentialStore();
+        var controlPlane = new UnreachableControlPlane(credentials);
+        using var worker = new BridgeWorker(credentials, controlPlane,
+            new ThrowingProcessor(), new MemoryReceiptStore(),
+            new BridgeRuntimeState(credentials, configuration, new ThrowingAi(),
+                new ThrowingStorage()),
+            configuration, NullLogger<BridgeWorker>.Instance);
+
+        await worker.StartAsync(CancellationToken.None);
+        var contacted = await Task.WhenAny(controlPlane.FirstUse.Task,
+            Task.Delay(TimeSpan.FromSeconds(20)));
+        await worker.StopAsync(CancellationToken.None);
+
+        // The service never answered, yet the credential is already bound: it was saved
+        // with the configured address before the first request that carries the secret.
+        Assert.Same(controlPlane.FirstUse.Task, contacted);
+        var expected = InstallationCredential.NormalizeControlPlane(
+            configuration.Snapshot().ControlPlaneBaseUrl);
+        Assert.Equal(expected, credentials.Saved?.ControlPlaneBaseUrl);
+        Assert.Equal(expected, (await controlPlane.FirstUse.Task).BoundAddress);
+        Assert.True((await controlPlane.FirstUse.Task).SavedBeforeUse);
+        Assert.False(credentials.Saved!.BelongsTo("https://collector.example.test"));
+    }
+
+    private sealed class RecordingCredentialStore : IInstallationCredentialStore
+    {
+        private InstallationCredential credential = new(Guid.NewGuid(), Guid.NewGuid(),
+            "synthetic-installation-secret", DateTimeOffset.UtcNow, 1);
+
+        public InstallationCredential? Saved { get; private set; }
+
+        public Task<InstallationCredential?> ReadAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<InstallationCredential?>(credential);
+        public Task<InstallationCredential> CreateCandidateAsync(
+            CancellationToken cancellationToken) => Task.FromResult(credential);
+        public Task SaveAsync(InstallationCredential value, CancellationToken cancellationToken)
+        {
+            credential = value;
+            Saved = value;
+            return Task.CompletedTask;
+        }
+        public Task ClearAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class UnreachableControlPlane(RecordingCredentialStore credentials)
+        : IBridgeControlPlaneClient
+    {
+        public TaskCompletionSource<(string? BoundAddress, bool SavedBeforeUse)> FirstUse { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private Task Use(InstallationCredential credential)
+        {
+            FirstUse.TrySetResult((credential.ControlPlaneBaseUrl, credentials.Saved is not null));
+            throw new HttpRequestException("synthetic unreachable service");
+        }
+
+        public Task SendHeartbeatAsync(InstallationCredential credential,
+            BridgeHeartbeatRequest request, CancellationToken cancellationToken) => Use(credential);
+        public Task<BridgeJobEnvelope?> PollJobAsync(InstallationCredential credential,
+            CancellationToken cancellationToken) =>
+            Use(credential).ContinueWith<BridgeJobEnvelope?>(_ => null, TaskScheduler.Default);
+        public Task<string> GetAccessTokenAsync(InstallationCredential credential,
+            CancellationToken cancellationToken) =>
+            Use(credential).ContinueWith(_ => string.Empty, TaskScheduler.Default);
+        public Task CompleteJobAsync(InstallationCredential credential, Guid jobId,
+            BridgeJobCompletionRequest request, CancellationToken cancellationToken) =>
+            Use(credential);
+        public Task RevokeInstallationAsync(InstallationCredential credential,
+            CancellationToken cancellationToken) => Use(credential);
+        public Task<PairInstallationResponse> PairAsync(PairInstallationRequest request,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private BridgeJobProcessor AiProcessor(string provider,
         Func<HttpRequestMessage, HttpResponseMessage> respond) =>
         new(new OpenAiCompatibleLocalAiClient(new HttpClient(new StubHandler(respond)),
