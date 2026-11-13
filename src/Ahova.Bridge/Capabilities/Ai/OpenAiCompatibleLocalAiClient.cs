@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ahova.Bridge.Configuration;
+using Ahova.Bridge.Net;
 
 namespace Ahova.Bridge.Capabilities.Ai;
 
@@ -10,6 +11,8 @@ internal sealed class OpenAiCompatibleLocalAiClient(
     BridgeRuntimeConfiguration configuration) : ILocalAiClient
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    // 4096 output tokens are far below this; anything larger is not a completion.
+    internal const int MaximumResponseBytes = 2 * 1024 * 1024;
 
     public async Task<LocalAiJobResult> CompleteAsync(LocalAiJobRequest request,
         CancellationToken cancellationToken)
@@ -73,15 +76,13 @@ internal sealed class OpenAiCompatibleLocalAiClient(
                 },
             },
         };
-        using var response = await httpClient.PostAsJsonAsync(
-            Endpoint(settings.AiBaseUrl, "chat/completions"), body, JsonOptions,
-            cancellationToken);
-        response.EnsureSuccessStatusCode();
-        using var document = await JsonDocument.ParseAsync(
-            await response.Content.ReadAsStreamAsync(cancellationToken),
-            cancellationToken: cancellationToken);
-        return document.RootElement.GetProperty("choices")[0]
-            .GetProperty("message").GetProperty("content").GetString();
+        using var document = await SendAsync(
+            Endpoint(settings.AiBaseUrl, "chat/completions"), body, cancellationToken);
+        return document.RootElement.ValueKind == JsonValueKind.Object
+            && document.RootElement.TryGetProperty("choices", out var choices)
+            && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0
+            ? MessageContent(choices[0])
+            : throw new LocalAiException("local-ai-response-invalid");
     }
 
     private async Task<string?> CompleteWithOllamaAsync(BridgeEditableSettings settings,
@@ -113,15 +114,52 @@ internal sealed class OpenAiCompatibleLocalAiClient(
                 num_predict = request.MaximumOutputTokens,
             },
         };
-        using var response = await httpClient.PostAsJsonAsync(
-            OllamaEndpoint(settings.AiBaseUrl, "api/chat"), body, JsonOptions,
-            cancellationToken);
-        response.EnsureSuccessStatusCode();
-        using var document = await JsonDocument.ParseAsync(
-            await response.Content.ReadAsStreamAsync(cancellationToken),
-            cancellationToken: cancellationToken);
-        return document.RootElement.GetProperty("message").GetProperty("content").GetString();
+        using var document = await SendAsync(
+            OllamaEndpoint(settings.AiBaseUrl, "api/chat"), body, cancellationToken);
+        return MessageContent(document.RootElement);
     }
+
+    // The model server is an untrusted dependency: it may answer with an HTML error page, a
+    // JSON error object, or an unbounded stream. None of those may escape as an unhandled
+    // exception or an unbounded allocation.
+    private async Task<JsonDocument> SendAsync(Uri endpoint, object body,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = JsonContent.Create(body, options: JsonOptions),
+        };
+        using var response = await httpClient.SendAsync(request,
+            HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        try
+        {
+            var bytes = await BoundedHttpContent.ReadBytesAsync(response.Content,
+                MaximumResponseBytes, cancellationToken);
+            return JsonDocument.Parse(bytes);
+        }
+        catch (BoundedHttpContent.LimitExceededException exception)
+        {
+            throw new LocalAiException("local-ai-response-too-large", exception);
+        }
+        catch (JsonException exception)
+        {
+            throw new LocalAiException("local-ai-response-invalid", exception);
+        }
+        catch (IOException exception)
+        {
+            throw new HttpRequestException("Local AI response was interrupted.", exception);
+        }
+    }
+
+    private static string? MessageContent(JsonElement container) =>
+        container.ValueKind == JsonValueKind.Object
+        && container.TryGetProperty("message", out var message)
+        && message.ValueKind == JsonValueKind.Object
+        && message.TryGetProperty("content", out var content)
+        && content.ValueKind is JsonValueKind.String or JsonValueKind.Null
+            ? content.GetString()
+            : throw new LocalAiException("local-ai-response-invalid");
 
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
     {
