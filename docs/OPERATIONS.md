@@ -3,6 +3,18 @@
 Ahova Bridge makes only outbound connections. Do not expose the wizard, local model, or mounted NAS
 service to the public internet as part of an operations workaround.
 
+## Setup access
+
+The wizard, status, diagnostics, configuration, and pairing endpoints require the setup token
+(`./ahova-bridge token`). The token stays valid until `./ahova-bridge token --rotate`; it is never
+written to container logs. The browser exchanges it for a session that lasts eight hours or until
+Bridge restarts and is forgotten when the tab closes. Publish the port on loopback only: `127.0.0.1:7433:7433` in Compose or
+`docker run -p 127.0.0.1:7433:7433`. NAS container managers often default to all interfaces; change the
+host address there. If a request reaches setup from an address that is neither this machine nor the
+container gateway, Bridge logs a warning and the wizard shows one. Docker Desktop and userland proxies
+hide the real client address, so the absence of that warning is not proof of a loopback-only binding.
+Rotate the token with `./ahova-bridge token --rotate` if it may have been seen.
+
 ## Health model
 
 - `/health/live` proves the process can answer locally. It is suitable for container restart policy.
@@ -62,13 +74,24 @@ installation. Do not restore an old credential over a newer active installation.
   the dedicated credential, bucket/folder permission, endpoint health, and capacity without copying a
   production secret into diagnostics.
 - Pending receipt count grows: keep the state volume, restore control-plane access, and allow Bridge to
-  replay completion safely. Receipts older than the configured retention period are removed because the
-  corresponding bounded lease is no longer executable.
+  replay completion safely. Ahova hands an unanswered job out again after about thirty seconds, and
+  Bridge answers it from the receipt without repeating the work. Receipts older than the configured
+  retention period are removed because the corresponding bounded lease is no longer executable.
+  Receipts never contain file bytes: reads are not recorded at all, and a receipt that holds local model
+  output is erased ten minutes after it was written, at the next five-minute sweep (so within about
+  fifteen minutes).
 - Disk full: stop Bridge, free capacity outside the mounted family content, verify the mount, then start
   again. Do not delete credential or receipt files selectively.
 
 ## Upgrade and rollback
 
-Use a stable semantic-version tag or immutable digest. Back up state, pull the target image, recreate
-the container, then check readiness. Roll back the image without rolling back state unless the release
+Back up state, then run `./ahova-bridge update` (latest stable) or `./ahova-bridge update <tag>`. The
+helper verifies the release archive's SHA-256, pins the release's image tag and digest in `.env`, pulls
+exactly that image, and recreates the container; a failed verification leaves the current pin untouched.
+If the image cannot be pulled or started, the previous pin, `compose.yaml`, and helper are restored.
+`update` replaces `compose.yaml` with the release's file; when yours differs it is saved first as
+`compose.yaml.bak-<time>` (the five newest are kept) and the helper says so — re-apply local changes from that copy.
+Then check readiness. To roll back, name the previous tag. A release from before the setup token leaves
+the setup page open to every local program, so `update` refuses it unless you add
+`--allow-unprotected`. Roll back the image without rolling back state unless the release
 notes explicitly require it. Never cross a major protocol version without its migration guide.

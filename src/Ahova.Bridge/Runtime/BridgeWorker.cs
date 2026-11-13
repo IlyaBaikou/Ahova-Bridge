@@ -17,6 +17,9 @@ internal sealed class BridgeWorker(
     private static readonly Action<ILogger, Exception?> ControlPlaneUnavailable =
         LoggerMessage.Define(LogLevel.Warning, new EventId(1, "ControlPlaneUnavailable"),
             "Bridge control plane is unavailable; retrying without job content.");
+    private static readonly Action<ILogger, string, Exception?> UnexpectedFailure =
+        LoggerMessage.Define<string>(LogLevel.Error, new EventId(2, "WorkerIterationFailed"),
+            "Bridge worker iteration failed with {ExceptionType}; continuing without job content.");
     private DateTimeOffset nextHeartbeatAt;
     private DateTimeOffset nextReceiptPruneAt;
 
@@ -38,8 +41,23 @@ internal sealed class BridgeWorker(
                 runtimeState.ReportControlPlaneFailure();
                 ControlPlaneUnavailable(logger, exception);
             }
-            await Task.Delay(TimeSpan.FromSeconds(
-                configuration.Snapshot().PollIntervalSeconds), stoppingToken);
+#pragma warning disable CA1031 // An unhandled BackgroundService exception stops the host.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                // Only the exception type is logged: messages may quote job or provider content.
+                runtimeState.ReportFailure("internal-error");
+                UnexpectedFailure(logger, exception.GetType().Name, null);
+            }
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(
+                    configuration.Snapshot().PollIntervalSeconds), stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
     }
 
@@ -50,16 +68,35 @@ internal sealed class BridgeWorker(
         {
             await receiptStore.PruneExpiredAsync(
                 DateTimeOffset.UtcNow.AddDays(-settings.ReceiptRetentionDays), cancellationToken);
-            nextReceiptPruneAt = DateTimeOffset.UtcNow.AddHours(1);
+            // Frequent enough that a receipt holding model output is gone soon after
+            // its job can no longer be asked for again.
+            nextReceiptPruneAt = DateTimeOffset.UtcNow.AddMinutes(5);
         }
         var credential = await credentialStore.ReadAsync(cancellationToken);
         if (credential is null || string.IsNullOrWhiteSpace(settings.ControlPlaneBaseUrl)) return;
+        if (credential.ControlPlaneBaseUrl is null)
+        {
+            // Paired by an earlier version, which did not record the service address.
+            // Bind the credential to the configured address now, before the secret is
+            // used at all, so a later change of that address can never redirect it. The
+            // address in effect at this first start is the one the earlier version was
+            // already sending the secret to.
+            credential = credential with
+            {
+                ControlPlaneBaseUrl = InstallationCredential.NormalizeControlPlane(
+                    settings.ControlPlaneBaseUrl),
+            };
+            await credentialStore.SaveAsync(credential, cancellationToken);
+        }
         if (nextHeartbeatAt <= DateTimeOffset.UtcNow)
         {
             await controlPlane.SendHeartbeatAsync(credential,
                 new BridgeHeartbeatRequest(runtimeState.Version, runtimeState.Capabilities,
                     DateTimeOffset.UtcNow), cancellationToken);
             runtimeState.ReportControlPlaneContact(DateTimeOffset.UtcNow);
+            // Keeps the unauthenticated readiness endpoint current without letting its
+            // callers trigger credentialed storage requests themselves.
+            await runtimeState.SnapshotAsync(HealthProbe.Fresh, cancellationToken);
             nextHeartbeatAt = DateTimeOffset.UtcNow.AddSeconds(
                 settings.HeartbeatIntervalSeconds);
         }
@@ -85,7 +122,15 @@ internal sealed class BridgeWorker(
             using var lease = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var remaining = job.ExpiresAt - DateTimeOffset.UtcNow;
             if (remaining > TimeSpan.Zero) lease.CancelAfter(remaining);
-            result = await processor.ProcessAsync(job, lease.Token);
+            try
+            {
+                result = await processor.ProcessAsync(job, lease.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The job's own deadline passed; the host is not stopping.
+                result = new BridgeJobProcessingResult("failed", null, "job-expired");
+            }
             await receiptStore.SaveAsync(job, result, cancellationToken);
         }
         await controlPlane.CompleteJobAsync(credential, job.JobId,

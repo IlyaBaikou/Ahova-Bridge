@@ -60,7 +60,10 @@ removing originals. Read-only storage cannot be selected as a writable destinati
 4. Choose **Save and test** and wait for the storage readiness card.
 
 Bridge creates only the folders needed beneath the configured destination. Leaving the password field
-empty during a later edit keeps the saved secret. The wizard never returns the saved password.
+empty during a later edit keeps the saved secret only while the storage type, endpoint, and username
+stay the same; changing any of them requires entering the password again, so a saved password is never
+sent to a different server or account. The same applies to the S3 secret key when the endpoint, bucket,
+or access key changes. The wizard never returns the saved password.
 
 Plain HTTP is suitable only on a network you already trust or through a private tunnel. Do not expose a
 WebDAV account or NAS administration surface solely to make Bridge reachable.

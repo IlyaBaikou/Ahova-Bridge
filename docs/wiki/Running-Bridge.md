@@ -6,9 +6,10 @@ Bridge is designed to require little routine attention. Use the helper installed
 
 | macOS / Linux | Windows | Purpose |
 | --- | --- | --- |
-| `./ahova-bridge open` | `.\ahova-bridge.ps1 open` | open the local setup and status page |
+| `./ahova-bridge open` | `.\ahova-bridge.ps1 open` | open the local setup and status page, already unlocked |
+| `./ahova-bridge token` | `.\ahova-bridge.ps1 token` | print the setup token; `--rotate` replaces it |
 | `./ahova-bridge doctor` | `.\ahova-bridge.ps1 doctor` | verify configuration and readiness |
-| `./ahova-bridge update` | `.\ahova-bridge.ps1 update` | pull the configured image and recreate Bridge |
+| `./ahova-bridge update` | `.\ahova-bridge.ps1 update` | move to the latest verified release and recreate Bridge |
 | `./ahova-bridge backup` | `.\ahova-bridge.ps1 backup` | back up credentials and crash-safe state |
 | `./ahova-bridge logs 100` | `.\ahova-bridge.ps1 logs 100` | show recent content-redacted logs |
 | `./ahova-bridge restart` | `.\ahova-bridge.ps1 restart` | restart the container |
@@ -18,6 +19,7 @@ Bridge is designed to require little routine attention. Use the helper installed
 
 - `/health/live` proves the process answers locally.
 - `/health/ready` additionally requires pairing, recent Ahova contact, and healthy enabled capabilities.
+  It reports the worker's latest observation and never contacts WebDAV or S3 on request.
 - The local wizard gives the most actionable readiness explanation.
 - `./ahova-bridge doctor` checks Docker, Compose, process health, and readiness together.
 
@@ -32,8 +34,10 @@ Review the [latest release](https://github.com/IlyaBaikou/Ahova-Bridge/releases/
 ./ahova-bridge doctor
 ```
 
-The installer and `latest` image follow stable releases. Preview and release-candidate tags never replace
-`latest`. A long-running server may pin a semantic version in `.env`.
+`update` downloads the newest stable release, checks its archive against the published SHA-256, writes
+that release's image tag and digest to `.env`, and recreates Bridge. If verification fails, nothing
+changes. Name a tag to choose the release yourself: `./ahova-bridge update v0.2.0`. Bridge never runs the
+mutable `latest` image after a verified install or update.
 
 ## Back up Bridge state
 
@@ -83,5 +87,9 @@ It still keeps the mounted family folder. Purge only after revoking Bridge in Ah
 
 ## Release rollback
 
-Pin the previous semantic image tag, recreate Bridge, and run `doctor`. Do not roll back state unless the
+Run `./ahova-bridge update <previous tag>` and then `doctor`; the helper verifies and pins that release.
+`update` saves a `compose.yaml` you edited as `compose.yaml.bak-<time>` before replacing it (the five newest copies are kept), and restores the
+previous release if the new image cannot be pulled or started. It refuses a release from before the
+setup token unless you add `--allow-unprotected`, because that release leaves the setup page open to
+every program on the computer. Do not roll back state unless the
 release notes explicitly require it. Never cross a major protocol version without its migration guide.

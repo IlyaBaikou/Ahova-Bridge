@@ -77,10 +77,15 @@ curl -fsSL https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge/main/script
 irm https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge/main/scripts/install.ps1 | iex
 ```
 
-The installer finds the latest stable GitHub release, checks Docker, creates an `ahova-bridge` folder,
-starts the container, and opens the local wizard at
-[http://127.0.0.1:7433](http://127.0.0.1:7433). Set `AHOVA_BRIDGE_VERSION` only when you intentionally
-want a specific release or preview branch.
+The installer finds the latest stable GitHub release, downloads its operator archive, checks the
+archive against the release's SHA-256, pins the release's container image in `.env`, starts the
+container, and opens the local wizard at [http://127.0.0.1:7433](http://127.0.0.1:7433) already unlocked.
+If the checksum is missing or different, nothing is installed. Set `AHOVA_BRIDGE_VERSION` only when you
+intentionally want a specific release, and `AHOVA_BRIDGE_SHA256` to require an archive hash you obtained
+separately.
+
+The wizard is locked with a **setup token** that exists only in Bridge's protected state. The installer
+and `./ahova-bridge open` pass it for you; `./ahova-bridge token` prints it if you need to paste it.
 
 > Prefer to inspect everything first? Clone the repository, copy `.env.example` to `.env`, then run
 > `docker compose up -d`.
@@ -138,10 +143,11 @@ The installed helper keeps routine operations simple:
 
 | Command | What it does |
 | --- | --- |
-| `./ahova-bridge open` | Opens the local setup and status page |
+| `./ahova-bridge open` | Opens the local setup and status page, already unlocked |
+| `./ahova-bridge token` | Prints the setup token; `--rotate` replaces it |
 | `./ahova-bridge doctor` | Checks Docker, pairing, Ahova contact, AI, and storage |
 | `./ahova-bridge storage /path` | Selects a family folder and safely recreates Bridge |
-| `./ahova-bridge update` | Pulls the configured image and recreates the container |
+| `./ahova-bridge update` | Moves to the latest release after verifying its checksum, pins its image, and recreates the container |
 | `./ahova-bridge backup` | Creates a protected backup of Bridge state and credentials |
 | `./ahova-bridge logs` | Shows recent content-redacted operational logs |
 | `./ahova-bridge uninstall` | Removes the container while keeping state and family files |
@@ -158,8 +164,9 @@ Use `ahova-bridge.ps1` for the same commands on Windows.
 - current preview relay limit: **5 MB per file**.
 
 Bridge does not require a public IP, inbound firewall rule, Kubernetes, or separate database. The
-one-line installer and `latest` container tag follow the newest stable release. Preview and
-release-candidate builds never replace `latest`.
+one-line installer and `./ahova-bridge update` follow the newest stable release and pin its image by
+digest; they never run a mutable `latest` tag. Preview and release-candidate builds are never selected
+unless you name them.
 
 ## Private by architecture
 
@@ -168,8 +175,9 @@ the MIT License. Credentials stay in an owner-readable local state volume. Typed
 replay protection, and crash-safe receipts.
 
 Safe diagnostics contain no prompts, responses, model names, endpoints, paths, file names, credentials,
-or tokens. The setup page must remain local; use an SSH tunnel for a remote server rather than publishing
-port `7433`.
+or tokens. The setup page must remain local and additionally requires the setup token; use an SSH tunnel
+for a remote server rather than publishing port `7433`. If you run the image yourself, publish the port as
+`127.0.0.1:7433:7433`, never `7433:7433`.
 
 Read the [security policy](SECURITY.md) and [threat model](THREAT_MODEL.md) before deploying Bridge on a
 new network. Support never needs remote shell access or access to family content. See the

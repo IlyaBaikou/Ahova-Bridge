@@ -4,6 +4,11 @@ Bridge can keep family originals in one selected destination. Ahova retains stru
 permissions, links, hashes, and opaque locators; Bridge moves file bytes without exposing the storage
 credential to the phone.
 
+File bytes travel between the phone and Bridge through Ahova. Ahova holds them only while that one
+transfer is in flight — normally seconds, and never longer than a few minutes if a transfer is
+interrupted — then erases them and keeps only the checksum and locator. Every file Bridge returns is
+checked against the checksum recorded when it was stored.
+
 ## Choose a provider
 
 | Destination | Best for | Bridge setup |
@@ -51,7 +56,9 @@ unexpectedly points to another disk.
 4. Enter the exact folder endpoint, username, and password or app password.
 5. Select **Save and test**.
 
-Leaving the password empty during a later edit keeps the saved secret. The wizard never returns it.
+Leaving the password empty during a later edit keeps the saved secret only while the endpoint and
+username are unchanged. Change either and Bridge asks for the password again instead of sending the saved
+one to a different server. The wizard never returns it.
 
 ## S3 / MinIO
 
@@ -100,5 +107,5 @@ small Bridge state volume:
 ./ahova-bridge backup
 ```
 
-The Bridge state archive contains credentials and receipts, not family originals. Store it encrypted and
+The Bridge state archive contains credentials and receipts, not family originals or file contents. Store it encrypted and
 never send it to support. See [Running Bridge](Running-Bridge).

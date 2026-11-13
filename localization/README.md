@@ -3,7 +3,7 @@
 The setup interface supports English, Russian, Belarusian, Simplified Chinese (`zh-Hans`), German,
 Spanish, Brazilian Portuguese (`pt-BR`), French, Italian, Turkish, Polish, Ukrainian, Korean, Japanese
 and Arabic (`ar`, preview).
-Its 133-entry catalogues live in `src/Ahova.Bridge/wwwroot/index.html`; dynamic values,
+Its 138-entry catalogues live in `src/Ahova.Bridge/wwwroot/index.html`; dynamic values,
 setup checks and configuration errors are verified by `node scripts/verify-localization.mjs`.
 
 The Chinese pilot was prepared on 5 September 2026 and integrated on 6 September at the
@@ -52,3 +52,17 @@ The Arabic initial setup screen was inspected in the running local container. No
 inference, backup or storage migration was performed. This branch has not been released.
 
 The companion HomeOS report is `localization/audit/arabic-rtl-2026-09-07.md`.
+
+## Setup token gate — 13 November 2026
+
+The security audit fix that locks the wizard behind a setup token added five entries to every served
+catalogue (`setupTokenTitle`, `setupTokenLead`, `setupTokenLabel`, `setupTokenInvalid`,
+`exposureWarning`), for 138 entries in all 15 locales. The unlock button reuses `continue`; the helper
+command is shown as untranslated code, like the storage command. Russian and Belarusian use “ключ
+настройки / ключ наладкі”; the other catalogues keep “token” or the established local term. These
+strings are machine-assisted drafts with contextual review; native-speaker review remains pending, as for
+the rest of the non-English catalogues.
+
+`node scripts/verify-localization.mjs` passed with 138 keys in 15 locales. The English unlock screen and
+the unlocked wizard were inspected in a locally running build; other languages were not visually
+inspected for this change.

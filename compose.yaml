@@ -1,5 +1,7 @@
 services:
   bridge:
+    # The installer and `ahova-bridge update` write AHOVA_BRIDGE_IMAGE to .env as the verified
+    # release's tag and digest. The fallback only applies to a hand-made setup without that pin.
     image: ${AHOVA_BRIDGE_IMAGE:-ghcr.io/ilyabaikou/ahova-bridge:latest}
     init: true
     restart: unless-stopped

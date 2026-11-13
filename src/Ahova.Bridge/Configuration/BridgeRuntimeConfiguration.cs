@@ -58,6 +58,27 @@ public sealed class BridgeRuntimeConfiguration : IDisposable
     public async Task<BridgeEditableSettings> UpdateAsync(ConfigureBridgeRequest request,
         CancellationToken cancellationToken)
     {
+        // A blank secret field means "keep what is saved" only while it would still be sent to
+        // the same account on the same server. Otherwise whoever can edit the endpoint could
+        // have Bridge present the saved WebDAV password or S3 signature to a host they chose.
+        var provider = (request.StorageProvider ?? "mounted").Trim().ToLowerInvariant();
+        var endpoint = request.StorageEndpoint?.Trim() ?? string.Empty;
+        var bucket = request.StorageBucket?.Trim() ?? string.Empty;
+        var sameTarget = string.Equals(provider, current.StorageProvider, StringComparison.Ordinal)
+            && string.Equals(endpoint.TrimEnd('/'), current.StorageEndpoint.TrimEnd('/'),
+                StringComparison.Ordinal);
+        var username = string.IsNullOrWhiteSpace(request.StorageUsername)
+            ? current.StorageUsername : request.StorageUsername.Trim();
+        var password = !string.IsNullOrEmpty(request.StoragePassword) ? request.StoragePassword
+            : sameTarget && string.Equals(username, current.StorageUsername,
+                StringComparison.Ordinal) ? current.StoragePassword : string.Empty;
+        var accessKey = !string.IsNullOrWhiteSpace(request.StorageAccessKey)
+            ? request.StorageAccessKey.Trim()
+            : sameTarget ? current.StorageAccessKey : string.Empty;
+        var secretKey = !string.IsNullOrEmpty(request.StorageSecretKey) ? request.StorageSecretKey
+            : sameTarget && string.Equals(bucket, current.StorageBucket, StringComparison.Ordinal)
+                && string.Equals(accessKey, current.StorageAccessKey, StringComparison.Ordinal)
+                ? current.StorageSecretKey : string.Empty;
         var candidate = new BridgeEditableSettings(
             request.ControlPlaneBaseUrl.Trim(),
             Math.Clamp(request.PollIntervalSeconds, 2, 300),
@@ -68,17 +89,15 @@ public sealed class BridgeRuntimeConfiguration : IDisposable
             request.AiAllowedModels.Select(item => item.Trim())
                 .Where(item => item.Length > 0).Distinct(StringComparer.Ordinal).ToArray(),
             request.StorageEnabled,
-            (request.StorageProvider ?? "mounted").Trim().ToLowerInvariant(),
+            provider,
             request.StorageRootPath.Trim(),
-            request.StorageEndpoint?.Trim() ?? string.Empty,
-            request.StorageBucket?.Trim() ?? string.Empty,
+            endpoint,
+            bucket,
             request.StoragePrefix?.Trim().Trim('/') ?? string.Empty,
-            string.IsNullOrWhiteSpace(request.StorageUsername)
-                ? current.StorageUsername : request.StorageUsername.Trim(),
-            string.IsNullOrEmpty(request.StoragePassword) ? current.StoragePassword : request.StoragePassword,
-            string.IsNullOrWhiteSpace(request.StorageAccessKey)
-                ? current.StorageAccessKey : request.StorageAccessKey.Trim(),
-            string.IsNullOrEmpty(request.StorageSecretKey) ? current.StorageSecretKey : request.StorageSecretKey,
+            username,
+            password,
+            accessKey,
+            secretKey,
             string.IsNullOrWhiteSpace(request.StorageRegion) ? "us-east-1" : request.StorageRegion.Trim(),
             request.StorageReadOnly,
             request.StorageMaximumFileBytes,

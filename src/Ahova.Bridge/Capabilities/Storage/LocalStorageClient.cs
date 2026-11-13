@@ -48,6 +48,10 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
         {
             throw new LocalStorageException("storage-payload-invalid", exception);
         }
+        // System.Text.Json leaves a missing or null "relativePath" as null despite the
+        // non-nullable declaration, and NUL/control characters make path and URI APIs throw.
+        if (!StoragePathRules.IsWellFormed(request.RelativePath))
+            throw new LocalStorageException("storage-path-invalid");
         if (settings.StorageProvider != "mounted")
             return await remoteStorage.ProcessAsync(capability, request, settings,
                 cancellationToken);
@@ -130,7 +134,15 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
                 StringComparison.Ordinal))
             throw new LocalStorageException("storage-checksum-mismatch");
         if (File.Exists(path) && !request.Overwrite)
-            throw new LocalStorageException("storage-file-exists");
+        {
+            // A repeated job whose first answer was lost finds its own file. Reporting
+            // the stored file is correct; refusing would strand it without a record.
+            if (new FileInfo(path).Length != bytes.LongLength || !string.Equals(checksum,
+                    Sha256(await File.ReadAllBytesAsync(path, cancellationToken)),
+                    StringComparison.Ordinal))
+                throw new LocalStorageException("storage-file-exists");
+            return new(request.RelativePath, bytes.LongLength, checksum);
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         RejectLinks(root, Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Guid.NewGuid():N}.incoming";
@@ -240,6 +252,15 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
             if (File.Exists(temporary)) File.Delete(temporary);
         }
     }
+}
+
+internal static class StoragePathRules
+{
+    public const int MaximumLength = 1024;
+
+    public static bool IsWellFormed(string? relativePath) =>
+        !string.IsNullOrWhiteSpace(relativePath) && relativePath.Length <= MaximumLength
+        && !relativePath.Any(char.IsControl);
 }
 
 public sealed class LocalStorageException(string safeCode, Exception? inner = null)

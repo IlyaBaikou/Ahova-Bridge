@@ -24,6 +24,27 @@ internal sealed class BridgeJobProcessor(ILocalAiClient aiClient,
     public async Task<BridgeJobProcessingResult> ProcessAsync(BridgeJobEnvelope job,
         CancellationToken cancellationToken)
     {
+        // Jobs, model output and storage responses are untrusted. Whatever they make a
+        // capability throw must end this one job, never the worker or the host process.
+        try
+        {
+            return await ProcessCoreAsync(job, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return new("failed", null, "internal-error");
+        }
+    }
+
+    private async Task<BridgeJobProcessingResult> ProcessCoreAsync(BridgeJobEnvelope job,
+        CancellationToken cancellationToken)
+    {
+        if (job.Capability is null || job.Payload.ValueKind != JsonValueKind.Object)
+            return new("rejected", null, "payload-invalid");
         if (job.ExpiresAt <= DateTimeOffset.UtcNow)
             return new("rejected", null, "job-expired");
         if (job.Capability.StartsWith("storage.", StringComparison.Ordinal))
@@ -43,6 +64,12 @@ internal sealed class BridgeJobProcessor(ILocalAiClient aiClient,
             {
                 return new("failed", null, "local-storage-unavailable");
             }
+            catch (Exception exception) when (exception is HttpRequestException
+                or UriFormatException || exception is OperationCanceledException
+                    && !cancellationToken.IsCancellationRequested)
+            {
+                return new("failed", null, "storage-unavailable");
+            }
         }
         if (!string.Equals(job.Capability, "ai.openai-compatible",
             StringComparison.Ordinal))
@@ -58,6 +85,9 @@ internal sealed class BridgeJobProcessor(ILocalAiClient aiClient,
         }
         if (request is null || !string.Equals(job.Capability, request.Capability,
             StringComparison.Ordinal)) return new("rejected", null, "capability-mismatch");
+        if (request.Model is null || request.SystemInstruction is null || request.Input is null
+            || request.ResponseSchema.ValueKind != JsonValueKind.Object)
+            return new("rejected", null, "payload-invalid");
         try
         {
             var result = await aiClient.CompleteAsync(request, cancellationToken);

@@ -52,14 +52,52 @@ public sealed record ConfigureBridgeRequest(
     string? StorageSecretKey = null,
     string? StorageRegion = null);
 
+/// <summary>
+/// Short-lived wizard sessions. A session is issued only in exchange for the setup token and
+/// is the only thing the page keeps, so the long-lived token never has to be stored by the
+/// browser. Sessions live in memory: they end after <see cref="Lifetime"/> or on restart.
+/// </summary>
 public sealed class SetupSession
 {
-    private readonly string nonce = Convert.ToHexString(
-        System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+    public static readonly TimeSpan Lifetime = TimeSpan.FromHours(8);
+    private const int MaximumSessions = 8;
+    private readonly object sync = new();
+    private readonly List<(byte[] Nonce, DateTimeOffset ExpiresAt)> sessions = [];
+    private readonly TimeProvider clock;
 
-    public string Nonce => nonce;
-    public bool IsValid(string? candidate) => !string.IsNullOrWhiteSpace(candidate)
-        && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-            System.Text.Encoding.UTF8.GetBytes(candidate),
-            System.Text.Encoding.UTF8.GetBytes(nonce));
+    public SetupSession() : this(TimeProvider.System) { }
+
+    internal SetupSession(TimeProvider clock) => this.clock = clock;
+
+    public string Issue()
+    {
+        var nonce = Convert.ToHexString(
+            System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            sessions.RemoveAll(item => item.ExpiresAt <= now);
+            if (sessions.Count >= MaximumSessions) sessions.RemoveAt(0);
+            sessions.Add((System.Text.Encoding.ASCII.GetBytes(nonce), now.Add(Lifetime)));
+        }
+        return nonce;
+    }
+
+    public bool IsValid(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length != 64) return false;
+        var supplied = System.Text.Encoding.UTF8.GetBytes(candidate);
+        var valid = false;
+        lock (sync)
+        {
+            var now = clock.GetUtcNow();
+            foreach (var (nonce, expiresAt) in sessions)
+            {
+                valid |= expiresAt > now && supplied.Length == nonce.Length
+                    && System.Security.Cryptography.CryptographicOperations
+                        .FixedTimeEquals(supplied, nonce);
+            }
+        }
+        return valid;
+    }
 }
