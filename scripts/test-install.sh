@@ -74,6 +74,7 @@ run_install() {
   PATH="$work/bin:$PATH" AHOVA_TEST_DOCKER_LOG="$work/docker.log" \
     AHOVA_BRIDGE_RELEASE_URL="file://$work/releases" AHOVA_BRIDGE_SKIP_OPEN=true \
     AHOVA_BRIDGE_INSTALL_DIR="$1" AHOVA_BRIDGE_VERSION="$2" AHOVA_BRIDGE_SHA256="${3:-}" \
+    AHOVA_BRIDGE_ALLOW_UNPROTECTED="${4:-false}" \
     sh "$repository/scripts/install.sh"
 }
 
@@ -93,11 +94,20 @@ printf '%s' "$output" | grep -q "ahova-bridge open" || die "installer did not ex
 grep -q ":latest" "$work/a/.env" && die ".env follows latest"
 pass "verified install pins the release image digest"
 
-# 2. A release published before digests existed pins its own version tag, never latest.
-run_install "$work/b" v9.9.8 >/dev/null
+# 2. A release from before the setup token is not installed by tag without an explicit
+#    opt-in; when allowed it pins its own version tag, never latest.
+: > "$work/docker.log"
+if run_install "$work/b" v9.9.8 >/dev/null 2>"$work/error"; then
+  die "installer silently installed a release without the setup token"
+fi
+grep -q "predates the setup token" "$work/error" || die "unprotected install refusal was not explained"
+[ ! -e "$work/b/compose.yaml" ] || die "refused install left files behind"
+grep -q "compose up" "$work/docker.log" && die "container started from a refused release"
+output=$(run_install "$work/b" v9.9.8 "" true)
+printf '%s' "$output" | grep -q "predates the setup token" || die "allowed unprotected install gave no warning"
 grep -qx "AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:9.9.8" "$work/b/.env" \
   || die "legacy release was not pinned to its tag"
-pass "legacy release pins its version tag"
+pass "release without the setup token needs an explicit opt-in and pins its version tag"
 
 # 3. A modified archive is rejected before anything is installed or started.
 printf 'tampered' >> "$work/releases/v9.9.7/ahova-bridge-v9.9.7.tar.gz"
@@ -170,10 +180,17 @@ pass "update refuses releases without the setup token unless allowed"
 # 11. update keeps a copy of a locally edited compose.yaml and says so.
 printf '# synthetic local edit\n' >> "$work/a/compose.yaml"
 output=$(run_helper "$work/a" update v9.9.10)
-grep -q "synthetic local edit" "$work/a/compose.yaml.bak" || die "edited compose.yaml was not backed up"
+first_backup=$(ls "$work/a"/compose.yaml.bak-* 2>/dev/null | head -n 1)
+[ -n "$first_backup" ] && grep -q "synthetic local edit" "$first_backup" \
+  || die "edited compose.yaml was not backed up"
 grep -q "synthetic local edit" "$work/a/compose.yaml" && die "compose.yaml was not replaced"
-printf '%s' "$output" | grep -q "compose.yaml.bak" || die "compose.yaml replacement was not announced"
-pass "update backs up an edited compose.yaml"
+printf '%s' "$output" | grep -q "compose.yaml.bak-" || die "compose.yaml replacement was not announced"
+# A later update keeps the earlier backup and adds its own.
+printf '# second synthetic edit\n' >> "$work/a/compose.yaml"
+run_helper "$work/a" update v9.9.10 >/dev/null
+[ "$(ls "$work/a"/compose.yaml.bak-* | wc -l | tr -d ' ')" = "2" ] || die "an earlier compose.yaml backup was overwritten"
+grep -q "synthetic local edit" "$first_backup" || die "the first compose.yaml backup changed"
+pass "update backs up an edited compose.yaml without overwriting earlier backups"
 
 # 12. A release that cannot be pulled leaves the previous pin, compose file and helper.
 make_release v9.9.11 true

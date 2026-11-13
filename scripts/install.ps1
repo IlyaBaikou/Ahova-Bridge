@@ -6,6 +6,8 @@ $ErrorActionPreference = "Stop"
 $releaseBase = if ($env:AHOVA_BRIDGE_RELEASE_URL) { $env:AHOVA_BRIDGE_RELEASE_URL } else { "https://github.com/IlyaBaikou/Ahova-Bridge/releases/download" }
 $imageRepository = "ghcr.io/ilyabaikou/ahova-bridge"
 $version = $env:AHOVA_BRIDGE_VERSION
+$requestedVersion = $version
+$allowUnprotected = $env:AHOVA_BRIDGE_ALLOW_UNPROTECTED -eq "true"
 $installDirectory = if ($env:AHOVA_BRIDGE_INSTALL_DIR) { $env:AHOVA_BRIDGE_INSTALL_DIR } else { Join-Path (Get-Location) "ahova-bridge" }
 $setupUrl = "http://127.0.0.1:7433"
 
@@ -87,6 +89,15 @@ New-Item -ItemType Directory -Force -Path $downloadDirectory | Out-Null
 try {
     Write-Host "Downloading Ahova Bridge $version..."
     Get-AhovaBridgeRelease $version $downloadDirectory
+    # release.env first shipped with the release that locks the setup page behind the setup
+    # token. An older release leaves that page open to every local program, so asking for
+    # one by tag needs an explicit opt-in, exactly as "ahova-bridge.ps1 update" does.
+    if (-not (Test-Path (Join-Path $downloadDirectory "ahova-bridge/release.env"))) {
+        if ($requestedVersion -and -not $allowUnprotected) {
+            throw "Release $version predates the setup token: its setup page is open to any local program. Nothing was changed. To install it anyway, set AHOVA_BRIDGE_ALLOW_UNPROTECTED=true"
+        }
+        Write-Warning "Release $version predates the setup token. Its setup page is open to any local program on this computer; update as soon as a newer release is available."
+    }
     $image = Get-AhovaBridgeImage $version $downloadDirectory
 
     New-Item -ItemType Directory -Force -Path (Join-Path $installDirectory "family-files") | Out-Null

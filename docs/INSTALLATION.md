@@ -182,7 +182,8 @@ AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:0.2.0@sha256:<digest of that 
 
 `compose.yaml` runs exactly that image. Releases published before digests were recorded are pinned to
 their version tag instead. To install a specific release, set `AHOVA_BRIDGE_VERSION` before running the
-installer; to move later, run `./ahova-bridge update` (latest stable) or `./ahova-bridge update v0.2.0`.
+installer. A release from before the setup token is refused there unless you also set
+`AHOVA_BRIDGE_ALLOW_UNPROTECTED=true`, because its setup page is open to every program on the computer; to move later, run `./ahova-bridge update` (latest stable) or `./ahova-bridge update v0.2.0`.
 Both verify the release archive before changing anything and leave the current pin in place on failure.
 
 An installation made by hand without `AHOVA_BRIDGE_IMAGE` in `.env` falls back to the `latest` tag; set

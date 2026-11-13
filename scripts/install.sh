@@ -7,6 +7,8 @@ set -eu
 release_base="${AHOVA_BRIDGE_RELEASE_URL:-https://github.com/IlyaBaikou/Ahova-Bridge/releases/download}"
 image_repository="ghcr.io/ilyabaikou/ahova-bridge"
 version="${AHOVA_BRIDGE_VERSION:-}"
+requested_version="$version"
+allow_unprotected="${AHOVA_BRIDGE_ALLOW_UNPROTECTED:-false}"
 pinned_sha256="${AHOVA_BRIDGE_SHA256:-}"
 install_directory="${AHOVA_BRIDGE_INSTALL_DIR:-${PWD}/ahova-bridge}"
 setup_url="http://127.0.0.1:7433"
@@ -133,6 +135,15 @@ trap 'rm -rf "$download_directory"' EXIT
 trap 'exit 130' INT TERM
 say "Downloading Ahova Bridge ${version}…"
 fetch_release "$version" "$download_directory"
+# release.env first shipped with the release that locks the setup page behind the setup
+# token. An older release leaves that page open to every local program, so asking for one
+# by tag needs an explicit opt-in, exactly as "ahova-bridge update" does.
+if [ ! -f "${download_directory}/ahova-bridge/release.env" ]; then
+  if [ -n "$requested_version" ] && [ "$allow_unprotected" != "true" ]; then
+    fail "Release ${version} predates the setup token: its setup page is open to any local program. Nothing was changed. To install it anyway, set AHOVA_BRIDGE_ALLOW_UNPROTECTED=true"
+  fi
+  say "Warning: release ${version} predates the setup token. Its setup page is open to any local program on this computer; update as soon as a newer release is available."
+fi
 image=$(release_image "$version" "$download_directory")
 
 mkdir -p "$install_directory/family-files"

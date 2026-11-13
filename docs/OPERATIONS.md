@@ -90,7 +90,7 @@ helper verifies the release archive's SHA-256, pins the release's image tag and 
 exactly that image, and recreates the container; a failed verification leaves the current pin untouched.
 If the image cannot be pulled or started, the previous pin, `compose.yaml`, and helper are restored.
 `update` replaces `compose.yaml` with the release's file; when yours differs it is saved first as
-`compose.yaml.bak` and the helper says so — re-apply local changes from that copy.
+`compose.yaml.bak-<time>` (the five newest are kept) and the helper says so — re-apply local changes from that copy.
 Then check readiness. To roll back, name the previous tag. A release from before the setup token leaves
 the setup page open to every local program, so `update` refuses it unless you add
 `--allow-unprotected`. Roll back the image without rolling back state unless the release

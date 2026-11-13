@@ -156,8 +156,15 @@ try {
                 if (Test-Path $composePath) {
                     Copy-Item $composePath $previousCompose -Force
                     if ((Get-FileHash $composePath).Hash -ne (Get-FileHash (Join-Path $source "compose.yaml")).Hash) {
-                        Copy-Item $composePath "$composePath.bak" -Force
-                        Write-Warning "compose.yaml differs from release $version and will be replaced. Your copy was saved as compose.yaml.bak; re-apply any local changes from it."
+                        # Each replaced copy gets its own name, so an earlier backup is never
+                        # overwritten; the five newest are kept.
+                        $backupName = "compose.yaml.bak-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+                        while (Test-Path (Join-Path $scriptDirectory $backupName)) { $backupName += "x" }
+                        Copy-Item $composePath (Join-Path $scriptDirectory $backupName) -Force
+                        Get-ChildItem $scriptDirectory -Filter "compose.yaml.bak-*" |
+                            Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 5 |
+                            Remove-Item -Force -ErrorAction SilentlyContinue
+                        Write-Warning "compose.yaml differs from release $version and will be replaced. Your copy was saved as $backupName; re-apply any local changes from it."
                     }
                 }
                 Copy-Item (Join-Path $source "compose.yaml") $composePath -Force

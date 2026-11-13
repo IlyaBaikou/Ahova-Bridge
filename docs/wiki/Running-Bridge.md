@@ -88,7 +88,7 @@ It still keeps the mounted family folder. Purge only after revoking Bridge in Ah
 ## Release rollback
 
 Run `./ahova-bridge update <previous tag>` and then `doctor`; the helper verifies and pins that release.
-`update` saves a `compose.yaml` you edited as `compose.yaml.bak` before replacing it, and restores the
+`update` saves a `compose.yaml` you edited as `compose.yaml.bak-<time>` before replacing it (the five newest copies are kept), and restores the
 previous release if the new image cannot be pulled or started. It refuses a release from before the
 setup token unless you add `--allow-unprotected`, because that release leaves the setup page open to
 every program on the computer. Do not roll back state unless the

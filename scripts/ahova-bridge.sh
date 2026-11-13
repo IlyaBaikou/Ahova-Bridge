@@ -241,8 +241,15 @@ case "$command_name" in
     [ ! -f compose.yaml ] || cp -p compose.yaml "${download_directory}/previous.compose.yaml"
     if [ -f compose.yaml ] \
       && ! cmp -s compose.yaml "${download_directory}/ahova-bridge/compose.yaml"; then
-      cp -p compose.yaml compose.yaml.bak
-      printf '%s\n' "compose.yaml differs from release ${version} and will be replaced. Your copy was saved as compose.yaml.bak; re-apply any local changes from it."
+      # Each replaced copy gets its own name, so an earlier backup is never overwritten;
+      # the five newest are kept.
+      backup="compose.yaml.bak-$(date -u +%Y%m%d%H%M%S)"
+      while [ -e "$backup" ]; do backup="${backup}x"; done
+      cp -p compose.yaml "$backup"
+      ls -1t compose.yaml.bak-* 2>/dev/null | sed -n '6,$p' | while IFS= read -r stale; do
+        rm -f -- "$stale"
+      done
+      printf '%s\n' "compose.yaml differs from release ${version} and will be replaced. Your copy was saved as ${backup}; re-apply any local changes from it."
     fi
     cp "${download_directory}/ahova-bridge/compose.yaml" compose.yaml
     cp "${download_directory}/ahova-bridge/.env.example" .env.example

@@ -12,7 +12,8 @@
 - Container logs and installer output (success and failure) contain no setup token; a reloaded tab
   stays unlocked and a new tab asks again.
 - `update` to a tag from before the setup token is refused without `--allow-unprotected`, and an edited
-  `compose.yaml` is saved as `compose.yaml.bak`.
+  `compose.yaml` is saved as `compose.yaml.bak-<time>` (the five newest are kept). The installers refuse
+  such a tag too unless `AHOVA_BRIDGE_ALLOW_UNPROTECTED=true` is set.
 - The setup page asks for the setup token in a fresh browser profile and unlocks through
   `ahova-bridge open`.
 - The release tag is semantic, immutable, and created from reviewed `main`.
