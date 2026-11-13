@@ -10,7 +10,18 @@ public sealed record InstallationCredential(
     Guid WorkspaceId,
     string Secret,
     DateTimeOffset PairedAt,
-    int Generation);
+    int Generation,
+    // The Ahova service this credential was issued by. The secret is only ever sent
+    // there; credentials saved by earlier versions record it on their next heartbeat.
+    string? ControlPlaneBaseUrl = null)
+{
+    public static string NormalizeControlPlane(string value) =>
+        value.Trim().TrimEnd('/').ToLowerInvariant();
+
+    public bool BelongsTo(string controlPlaneBaseUrl) => ControlPlaneBaseUrl is null
+        || string.Equals(ControlPlaneBaseUrl, NormalizeControlPlane(controlPlaneBaseUrl),
+            StringComparison.Ordinal);
+}
 
 public interface IInstallationCredentialStore
 {

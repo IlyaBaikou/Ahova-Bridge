@@ -14,8 +14,9 @@ public enum HealthProbe
     Fresh,
 
     /// <summary>
-    /// An unauthenticated caller (health endpoint). Local, credential-free checks are rate
-    /// bounded; WebDAV/S3 is never contacted and reports the last observation.
+    /// An unauthenticated caller (health endpoint). The local model and mounted-folder
+    /// checks run at most once per <c>LocalProbeInterval</c>; WebDAV/S3 is never contacted
+    /// and reports the last observation.
     /// </summary>
     CachedOnly,
 }
@@ -99,6 +100,9 @@ public sealed class BridgeRuntimeState(
         else if (probe == HealthProbe.CachedOnly && settings.StorageProvider != "mounted")
             storageHealth = Current(ref storageObservation, settings, now,
                 RemoteObservationLifetime)?.Health ?? "unavailable";
+        else if (probe == HealthProbe.CachedOnly
+            && Current(ref storageObservation, settings, now, LocalProbeInterval) is { } mounted)
+            storageHealth = mounted.Health;
         else
             storageHealth = Remember(ref storageObservation, settings,
                 await storageClient.IsHealthyAsync(cancellationToken));

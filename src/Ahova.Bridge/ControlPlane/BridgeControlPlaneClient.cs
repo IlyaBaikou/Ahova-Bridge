@@ -44,6 +44,12 @@ internal sealed class BridgeControlPlaneClient(
     public async Task<string> GetAccessTokenAsync(InstallationCredential credential,
         CancellationToken cancellationToken)
     {
+        // The installation secret proves this Bridge to the service that paired it. If the
+        // configured address now points elsewhere (an edited settings file or environment),
+        // sending the secret there would hand that host the family's Bridge identity.
+        if (!credential.BelongsTo(configuration.Snapshot().ControlPlaneBaseUrl))
+            throw new InvalidOperationException(
+                "The Ahova service address changed after pairing. Unpair before using another address.");
         if (!string.IsNullOrWhiteSpace(accessToken)
             && accessTokenExpiresAt > DateTimeOffset.UtcNow.AddMinutes(1)) return accessToken;
         await tokenLock.WaitAsync(cancellationToken);

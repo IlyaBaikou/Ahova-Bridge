@@ -80,6 +80,17 @@ internal sealed class BridgeWorker(
                 new BridgeHeartbeatRequest(runtimeState.Version, runtimeState.Capabilities,
                     DateTimeOffset.UtcNow), cancellationToken);
             runtimeState.ReportControlPlaneContact(DateTimeOffset.UtcNow);
+            if (credential.ControlPlaneBaseUrl is null)
+            {
+                // Paired by an earlier version: bind the credential to the service that
+                // has just accepted it.
+                credential = credential with
+                {
+                    ControlPlaneBaseUrl = InstallationCredential.NormalizeControlPlane(
+                        settings.ControlPlaneBaseUrl),
+                };
+                await credentialStore.SaveAsync(credential, cancellationToken);
+            }
             // Keeps the unauthenticated readiness endpoint current without letting its
             // callers trigger credentialed storage requests themselves.
             await runtimeState.SnapshotAsync(HealthProbe.Fresh, cancellationToken);

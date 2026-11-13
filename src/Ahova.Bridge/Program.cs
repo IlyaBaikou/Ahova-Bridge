@@ -52,8 +52,10 @@ app.Use(async (context, next) =>
     if (IsAdministrationPath(context.Request.Path))
     {
         exposure.Observe(context.Connection.RemoteIpAddress);
-        if (context.Request.Path.StartsWithSegments("/api"))
-            context.Response.Headers.CacheControl = "no-store";
+        // The page is revalidated on every visit, so a browser never keeps running a
+        // superseded copy of the wizard script after an update.
+        context.Response.Headers.CacheControl =
+            context.Request.Path.StartsWithSegments("/api") ? "no-store" : "no-cache";
         if (!IsLocalAdministrationRequest(context.Request))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -87,8 +89,14 @@ app.MapGet("/api/v1/setup/session", (HttpContext httpContext, SetupSession sessi
     SetupAccessToken token, SetupExposureMonitor monitor,
     BridgeRuntimeConfiguration configuration) =>
 {
+    // The setup token opens a short-lived session; a page that already holds one may
+    // reload with it, so the browser never needs to keep the token itself.
     var candidate = httpContext.Request.Headers[SetupAccessToken.HeaderName].ToString();
-    if (!token.IsValid(candidate))
+    var current = httpContext.Request.Headers["X-Ahova-Setup-Nonce"].ToString();
+    string nonce;
+    if (token.IsValid(candidate)) nonce = session.Issue();
+    else if (string.IsNullOrWhiteSpace(candidate) && session.IsValid(current)) nonce = current;
+    else
         return Results.Json(new
         {
             code = string.IsNullOrWhiteSpace(candidate)
@@ -96,7 +104,7 @@ app.MapGet("/api/v1/setup/session", (HttpContext httpContext, SetupSession sessi
         }, statusCode: StatusCodes.Status401Unauthorized);
     return Results.Ok(new
     {
-        nonce = session.Nonce,
+        nonce,
         configuration = configuration.PublicSnapshot(),
         exposedBeyondLoopback = monitor.ExposedBeyondLoopback,
     });
@@ -188,6 +196,7 @@ app.MapPost("/api/v1/pair", async (PairBridgeRequest request,
     IInstallationCredentialStore credentialStore,
     IBridgeControlPlaneClient controlPlane,
     BridgeRuntimeState state,
+    BridgeRuntimeConfiguration configuration,
     CancellationToken cancellationToken) =>
 {
     if (!setupSession.IsValid(httpContext.Request.Headers["X-Ahova-Setup-Nonce"]))
@@ -218,6 +227,8 @@ app.MapPost("/api/v1/pair", async (PairBridgeRequest request,
     {
         WorkspaceId = paired.WorkspaceId,
         PairedAt = paired.PairedAt,
+        ControlPlaneBaseUrl = InstallationCredential.NormalizeControlPlane(
+            configuration.Snapshot().ControlPlaneBaseUrl),
     }, cancellationToken);
     return Results.Ok(new PairBridgeResponse(candidate.InstallationId,
         paired.WorkspaceId, paired.WorkspaceDisplayName));
@@ -268,33 +279,36 @@ static bool IsAdministrationPath(PathString path) => path == "/" || path == "/in
 
 static bool IsLocalAdministrationRequest(HttpRequest request)
 {
-    var host = request.Host.Host;
-    if (!host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-        && !host.Equals("127.0.0.1", StringComparison.Ordinal)
-        && !host.Equals("::1", StringComparison.Ordinal)) return false;
+    if (!IsLoopbackName(request.Host.Host)) return false;
     if (!request.Headers.TryGetValue("Origin", out var origin)
         || string.IsNullOrWhiteSpace(origin)) return true;
     return Uri.TryCreate(origin.ToString(), UriKind.Absolute, out var uri)
-        && (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.Equals("127.0.0.1", StringComparison.Ordinal)
-            || uri.Host.Equals("::1", StringComparison.Ordinal));
+        && IsLoopbackName(uri.Host);
 }
+
+// HostString and Uri both keep the brackets of an IPv6 literal.
+static bool IsLoopbackName(string host) =>
+    host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+    || host.Equals("127.0.0.1", StringComparison.Ordinal)
+    || host.Equals("[::1]", StringComparison.Ordinal)
+    || host.Equals("::1", StringComparison.Ordinal);
 
 public partial class Program;
 
 internal static class SetupLog
 {
-    private static readonly Action<ILogger, string, string, Exception?> Token =
-        LoggerMessage.Define<string, string>(LogLevel.Information, new EventId(10, "SetupToken"),
-            "Setup token: {SetupToken}. Open http://127.0.0.1:7433/#setup-token={SetupTokenLink} "
-            + "on this computer, or run the ahova-bridge open helper. Keep the token private.");
+    // Logs are routinely copied into support requests, so the token itself is never logged.
+    private static readonly Action<ILogger, Exception?> Locked =
+        LoggerMessage.Define(LogLevel.Information, new EventId(10, "SetupLocked"),
+            "The setup page is locked. On this computer run the ahova-bridge open helper, "
+            + "or print the setup token with the ahova-bridge token helper.");
     private static readonly Action<ILogger, Exception?> NotPersisted = LoggerMessage.Define(
         LogLevel.Warning, new EventId(12, "SetupTokenNotPersisted"),
         "The state directory is not writable; the setup token changes on every restart.");
 
     public static void Announce(ILogger logger, SetupAccessToken token)
     {
-        Token(logger, token.Value, token.Value, null);
+        Locked(logger, null);
         if (!token.Persisted) NotPersisted(logger, null);
     }
 }
