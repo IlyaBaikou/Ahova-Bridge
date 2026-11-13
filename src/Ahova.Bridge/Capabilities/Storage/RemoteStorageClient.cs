@@ -111,6 +111,21 @@ internal sealed class RemoteStorageClient(HttpClient httpClient)
         }
     }
 
+    // A repeated job whose first answer was lost finds its own object. Only identical
+    // stored bytes count as that earlier write; anything else is still a collision.
+    private async Task<LocalStorageJobResult> SameStoredContentAsync(
+        HttpRequestMessage existingRequest, string relativePath, byte[] bytes,
+        BridgeEditableSettings settings, string failureCode,
+        CancellationToken cancellationToken)
+    {
+        var existing = await ReadBoundedAsync(existingRequest, relativePath, settings, false,
+            failureCode, cancellationToken);
+        if (existing.Missing || existing.SizeBytes != bytes.LongLength
+            || !string.Equals(existing.Sha256, Sha256(bytes), StringComparison.Ordinal))
+            throw new LocalStorageException("storage-file-exists");
+        return new(relativePath, bytes.LongLength, existing.Sha256);
+    }
+
     private async Task<LocalStorageJobResult> WriteWebDavAsync(Uri uri, string key,
         LocalStorageJobRequest request, BridgeEditableSettings settings,
         CancellationToken cancellationToken)
@@ -121,7 +136,11 @@ internal sealed class RemoteStorageClient(HttpClient httpClient)
         if (!request.Overwrite) message.Headers.TryAddWithoutValidation("If-None-Match", "*");
         using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
-            throw new LocalStorageException("storage-file-exists");
+        {
+            using var existing = WebDavRequest(HttpMethod.Get, uri, settings, null);
+            return await SameStoredContentAsync(existing, request.RelativePath, bytes,
+                settings, "webdav-read-failed", cancellationToken);
+        }
         EnsureSuccess(response, "webdav-write-failed");
         return new(request.RelativePath, bytes.LongLength, Sha256(bytes));
     }
@@ -197,7 +216,12 @@ internal sealed class RemoteStorageClient(HttpClient httpClient)
         if (!request.Overwrite) message.Headers.TryAddWithoutValidation("If-None-Match", "*");
         using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
-            throw new LocalStorageException("storage-file-exists");
+        {
+            using var existing = S3Request(HttpMethod.Get, S3Uri(settings, key), settings, [],
+                DateTimeOffset.UtcNow);
+            return await SameStoredContentAsync(existing, request.RelativePath, bytes,
+                settings, "s3-read-failed", cancellationToken);
+        }
         EnsureSuccess(response, "s3-write-failed");
         return new(request.RelativePath, bytes.LongLength, Sha256(bytes));
     }

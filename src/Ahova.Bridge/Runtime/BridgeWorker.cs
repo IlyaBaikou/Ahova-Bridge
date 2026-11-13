@@ -68,7 +68,9 @@ internal sealed class BridgeWorker(
         {
             await receiptStore.PruneExpiredAsync(
                 DateTimeOffset.UtcNow.AddDays(-settings.ReceiptRetentionDays), cancellationToken);
-            nextReceiptPruneAt = DateTimeOffset.UtcNow.AddHours(1);
+            // Frequent enough that a receipt holding model output is gone soon after
+            // its job can no longer be asked for again.
+            nextReceiptPruneAt = DateTimeOffset.UtcNow.AddMinutes(5);
         }
         var credential = await credentialStore.ReadAsync(cancellationToken);
         if (credential is null || string.IsNullOrWhiteSpace(settings.ControlPlaneBaseUrl)) return;

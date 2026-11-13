@@ -47,6 +47,52 @@ public sealed class RemoteStorageClientTests
         Assert.DoesNotContain("secret-key", write.Uri.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("webdav")]
+    [InlineData("s3")]
+    public async Task RepeatedWriteOfTheSameBytesReportsTheStoredObject(string provider)
+    {
+        var bytes = Encoding.UTF8.GetBytes("family-file");
+        var handler = new RecordingHandler(request => request.Method == HttpMethod.Put
+            ? new HttpResponseMessage(HttpStatusCode.PreconditionFailed)
+            : request.Method == HttpMethod.Get
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }
+                : new HttpResponseMessage(HttpStatusCode.Created));
+        var client = new RemoteStorageClient(new HttpClient(handler));
+
+        var result = await client.ProcessAsync("storage.write", new LocalStorageJobRequest(
+            "workspace/content.bin", Convert.ToBase64String(bytes), Sha256(bytes)),
+            Settings(provider), CancellationToken.None);
+
+        Assert.Equal(Sha256(bytes), result.Sha256);
+        Assert.Equal(bytes.LongLength, result.SizeBytes);
+        Assert.Null(result.ContentBase64);
+    }
+
+    [Theory]
+    [InlineData("webdav")]
+    [InlineData("s3")]
+    public async Task WriteOverDifferentStoredBytesIsStillRefused(string provider)
+    {
+        var handler = new RecordingHandler(request => request.Method == HttpMethod.Put
+            ? new HttpResponseMessage(HttpStatusCode.PreconditionFailed)
+            : request.Method == HttpMethod.Get
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("other-file!")),
+                }
+                : new HttpResponseMessage(HttpStatusCode.Created));
+        var client = new RemoteStorageClient(new HttpClient(handler));
+        var bytes = Encoding.UTF8.GetBytes("family-file");
+
+        var failure = await Assert.ThrowsAsync<LocalStorageException>(() => client.ProcessAsync(
+            "storage.write", new LocalStorageJobRequest("workspace/content.bin",
+                Convert.ToBase64String(bytes), Sha256(bytes)), Settings(provider),
+            CancellationToken.None));
+
+        Assert.Equal("storage-file-exists", failure.SafeCode);
+    }
+
     private static BridgeEditableSettings Settings(string provider) => new(
         "https://api.example.test", 10, 30, false, "ollama",
         "http://127.0.0.1:11434/v1/", [], true, provider, "/data/family-files",

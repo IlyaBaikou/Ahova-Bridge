@@ -134,7 +134,15 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
                 StringComparison.Ordinal))
             throw new LocalStorageException("storage-checksum-mismatch");
         if (File.Exists(path) && !request.Overwrite)
-            throw new LocalStorageException("storage-file-exists");
+        {
+            // A repeated job whose first answer was lost finds its own file. Reporting
+            // the stored file is correct; refusing would strand it without a record.
+            if (new FileInfo(path).Length != bytes.LongLength || !string.Equals(checksum,
+                    Sha256(await File.ReadAllBytesAsync(path, cancellationToken)),
+                    StringComparison.Ordinal))
+                throw new LocalStorageException("storage-file-exists");
+            return new(request.RelativePath, bytes.LongLength, checksum);
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         RejectLinks(root, Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Guid.NewGuid():N}.incoming";

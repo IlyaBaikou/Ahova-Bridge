@@ -291,6 +291,103 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RepeatedWriteOfTheSameBytesSucceedsAndDifferentBytesAreRefused()
+    {
+        var storageRoot = Path.Combine(stateDirectory, "repeat-files");
+        await using var factory = Factory(storageRoot: storageRoot);
+        _ = factory.CreateClient();
+        var processor = factory.Services.GetRequiredService<IBridgeJobProcessor>();
+        BridgeJobEnvelope Write(string content) => new(Guid.NewGuid(), "repeat-lease",
+            "storage.write", JsonSerializer.SerializeToElement(new
+            {
+                relativePath = "workspace/repeat.bin",
+                contentBase64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(content)),
+            }), DateTimeOffset.UtcNow.AddMinutes(1));
+
+        var first = await processor.ProcessAsync(Write("family-file"), CancellationToken.None);
+        // The completion was lost and the receipt is gone: the job arrives once more.
+        var repeated = await processor.ProcessAsync(Write("family-file"), CancellationToken.None);
+        var different = await processor.ProcessAsync(Write("other-file!"), CancellationToken.None);
+
+        Assert.Equal("completed", first.Outcome);
+        Assert.Equal("completed", repeated.Outcome);
+        Assert.Equal(first.Result?.GetProperty("sha256").GetString(),
+            repeated.Result?.GetProperty("sha256").GetString());
+        Assert.Equal("storage-file-exists", different.SafeFailureCode);
+        Assert.Equal("family-file", await File.ReadAllTextAsync(
+            Path.Combine(storageRoot, "workspace", "repeat.bin")));
+    }
+
+    [Fact]
+    public async Task ReadResultsAreNeverWrittenToTheStateDirectory()
+    {
+        await using var factory = Factory();
+        _ = factory.CreateClient();
+        var receipts = factory.Services.GetRequiredService<IBridgeJobReceiptStore>();
+        var content = JsonSerializer.SerializeToElement(new
+        {
+            relativePath = "workspace/private.bin",
+            contentBase64 = "c3ludGhldGljLWZhbWlseS1maWxl",
+        });
+        foreach (var capability in new[] { "storage.read", "storage.stat" })
+        {
+            var job = new BridgeJobEnvelope(Guid.NewGuid(), "read-lease", capability,
+                JsonSerializer.SerializeToElement(new { relativePath = "workspace/private.bin" }),
+                DateTimeOffset.UtcNow.AddMinutes(1));
+
+            await receipts.SaveAsync(job, new BridgeJobProcessingResult("completed", content, null),
+                CancellationToken.None);
+
+            Assert.Null(await receipts.ReadAsync(job, CancellationToken.None));
+        }
+        var directory = Path.Combine(stateDirectory, "job-receipts");
+        Assert.True(!Directory.Exists(directory) || Directory.GetFiles(directory).Length == 0);
+    }
+
+    [Fact]
+    public async Task ReceiptsHoldingModelOutputAreErasedSoonWhileWriteReceiptsStay()
+    {
+        await using var factory = Factory();
+        _ = factory.CreateClient();
+        var receipts = factory.Services.GetRequiredService<IBridgeJobReceiptStore>();
+        var directory = Path.Combine(stateDirectory, "job-receipts");
+        var answer = new BridgeJobEnvelope(Guid.NewGuid(), "ai-lease", "ai.openai-compatible",
+            JsonSerializer.SerializeToElement(new { input = "synthetic" }),
+            DateTimeOffset.UtcNow.AddMinutes(1));
+        var freshAnswer = answer with { JobId = Guid.NewGuid() };
+        var write = new BridgeJobEnvelope(Guid.NewGuid(), "write-lease", "storage.write",
+            JsonSerializer.SerializeToElement(new { relativePath = "workspace/kept.bin" }),
+            DateTimeOffset.UtcNow.AddMinutes(1));
+        var output = new BridgeJobProcessingResult("completed",
+            JsonSerializer.SerializeToElement(new { answer = "synthetic model output" }), null);
+        var stored = new BridgeJobProcessingResult("completed", JsonSerializer.SerializeToElement(
+            new { relativePath = "workspace/kept.bin", sizeBytes = 4, sha256 = "00" }), null);
+        await receipts.SaveAsync(answer, output, CancellationToken.None);
+        await receipts.SaveAsync(freshAnswer, output, CancellationToken.None);
+        await receipts.SaveAsync(write, stored, CancellationToken.None);
+        // Receipts written by an earlier version carry no capability name.
+        var legacyRead = Guid.NewGuid();
+        var legacyWrite = Guid.NewGuid();
+        await File.WriteAllTextAsync(Path.Combine(directory, $"{legacyRead:D}.json"),
+            """{"fingerprint":"00","result":{"outcome":"completed","result":{"relativePath":"a.bin","sizeBytes":4,"sha256":"00","contentBase64":"c3lu"},"safeFailureCode":null},"createdAt":"2026-01-01T00:00:00+00:00"}""");
+        await File.WriteAllTextAsync(Path.Combine(directory, $"{legacyWrite:D}.json"),
+            """{"fingerprint":"00","result":{"outcome":"completed","result":{"relativePath":"a.bin","sizeBytes":4,"sha256":"00","contentBase64":null},"safeFailureCode":null},"createdAt":"2026-01-01T00:00:00+00:00"}""");
+        var elevenMinutesAgo = DateTime.UtcNow.AddMinutes(-11);
+        foreach (var id in new[] { answer.JobId, write.JobId, legacyRead, legacyWrite })
+            File.SetLastWriteTimeUtc(Path.Combine(directory, $"{id:D}.json"), elevenMinutesAgo);
+
+        var removed = await receipts.PruneExpiredAsync(DateTimeOffset.UtcNow.AddDays(-30),
+            CancellationToken.None);
+
+        Assert.Equal(2, removed);
+        Assert.Null(await receipts.ReadAsync(answer, CancellationToken.None));
+        Assert.False(File.Exists(Path.Combine(directory, $"{legacyRead:D}.json")));
+        Assert.NotNull(await receipts.ReadAsync(freshAnswer, CancellationToken.None));
+        Assert.NotNull(await receipts.ReadAsync(write, CancellationToken.None));
+        Assert.True(File.Exists(Path.Combine(directory, $"{legacyWrite:D}.json")));
+    }
+
+    [Fact]
     public async Task CompletedJobReceiptSurvivesBridgeRestart()
     {
         var jobId = Guid.NewGuid();
