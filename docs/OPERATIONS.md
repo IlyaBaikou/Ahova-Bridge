@@ -72,8 +72,11 @@ installation. Do not restore an old credential over a newer active installation.
   the dedicated credential, bucket/folder permission, endpoint health, and capacity without copying a
   production secret into diagnostics.
 - Pending receipt count grows: keep the state volume, restore control-plane access, and allow Bridge to
-  replay completion safely. Receipts older than the configured retention period are removed because the
-  corresponding bounded lease is no longer executable.
+  replay completion safely. Ahova hands an unanswered job out again after about thirty seconds, and
+  Bridge answers it from the receipt without repeating the work. Receipts older than the configured
+  retention period are removed because the corresponding bounded lease is no longer executable.
+  Receipts never contain file bytes: reads are not recorded at all, and a receipt that holds local model
+  output is erased within about ten minutes.
 - Disk full: stop Bridge, free capacity outside the mounted family content, verify the mount, then start
   again. Do not delete credential or receipt files selectively.
 

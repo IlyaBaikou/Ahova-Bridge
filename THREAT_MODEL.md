@@ -42,6 +42,12 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
 - the wizard is served with a hash-based Content-Security-Policy, `frame-ancestors 'none'`, and
   `nosniff`;
 - crash-safe local job receipts so a failed completion request cannot repeat a write or model call;
+  read and inspect results are never written to a receipt, a receipt holding model output is erased
+  within about ten minutes, and write/delete receipts hold only a path, size, and checksum;
+- a repeated write of identical bytes reports the stored file instead of failing, so a lost completion
+  cannot strand a family file without a record; different bytes at the same path are still refused;
+- the Ahova control plane relays job content only while a job is in flight: it erases a payload when the
+  job ends and a result when it is collected, and hands an unanswered job out again after a short lease;
 - job-expiry cancellation propagated into local AI and storage work;
 - unexpected model, storage, or job input fails that one job with a safe code and never stops the
   worker; model and WebDAV/S3 responses are read with hard size limits rather than buffered whole;
