@@ -11,6 +11,7 @@ usage() {
     "  open       Open the local setup and status page, already unlocked" \
     "  token      Print the setup token; add --rotate to replace it" \
     "  update     Move to the latest verified release, or to the release tag you name" \
+    "             A release from before the setup token needs --allow-unprotected" \
     "  doctor     Check Docker, configuration, process health, and readiness" \
     "  storage    Choose the family folder without editing .env" \
     "  backup     Create a protected Bridge credential/state backup" \
@@ -31,6 +32,28 @@ setup_token() {
     | tr -d '\r\n' || true)
   case "$token" in *[!A-Za-z0-9-]*) token="" ;; esac
   printf '%s' "$token"
+}
+
+# Opens the setup page already unlocked. A URL handed to open/xdg-open stays visible in the
+# process list, so the browser is given a private, short-lived local file that carries the
+# token to the page instead. Returns 1 when no browser opener is available.
+open_setup_page() {
+  page_url="$1"; page_token="$2"; page_home="$3"
+  if command -v open >/dev/null 2>&1; then opener=open
+  elif command -v xdg-open >/dev/null 2>&1; then opener=xdg-open
+  else return 1
+  fi
+  if [ -z "$page_token" ]; then "$opener" "$page_url" >/dev/null 2>&1 || true; return 0; fi
+  page_directory=$(mktemp -d "${page_home}/ahova-bridge-open.XXXXXX") || return 1
+  (
+    umask 077
+    printf '%s\n' '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">' \
+      "<script>location.replace(\"${page_url}/#setup-token=${page_token}\")</script>" \
+      > "${page_directory}/open.html"
+  )
+  "$opener" "${page_directory}/open.html" >/dev/null 2>&1 || true
+  ( sleep 20; rm -rf "$page_directory" ) >/dev/null 2>&1 &
+  return 0
 }
 
 sha256_of() {
@@ -107,11 +130,8 @@ command_name="${1:-}"
 case "$command_name" in
   open)
     setup_url="http://127.0.0.1:7433"
-    token=$(setup_token)
-    if [ -n "$token" ]; then setup_url="${setup_url}/#setup-token=${token}"; fi
-    if command -v open >/dev/null 2>&1; then open "$setup_url"
-    elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$setup_url"
-    else printf '%s\n' "Open ${setup_url}"
+    if ! open_setup_page "$setup_url" "$(setup_token)" "$script_directory"; then
+      printf '%s\n' "Open ${setup_url} on this computer and paste the token from ./ahova-bridge token"
     fi
     ;;
   token)
@@ -126,7 +146,7 @@ case "$command_name" in
       done
     fi
     token=$(setup_token)
-    [ -n "$token" ] || fail "No setup token yet. Start Bridge with ./ahova-bridge start, or read it from ./ahova-bridge logs."
+    [ -n "$token" ] || fail "No setup token yet. Start Bridge with ./ahova-bridge start and try again."
     printf '%s\n' "$token"
     ;;
   doctor)
@@ -157,7 +177,8 @@ case "$command_name" in
     mkdir -p "$storage_path"
     storage_path=$(CDPATH= cd -- "$storage_path" && pwd -P)
     temporary_env=$(mktemp "${script_directory}/.env.XXXXXX")
-    trap 'rm -f "$temporary_env"' EXIT INT TERM
+    trap 'rm -f "$temporary_env"' EXIT
+    trap 'exit 130' INT TERM
     if [ -f .env ]; then
       while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in BRIDGE_STORAGE_HOST_PATH=*) continue ;; esac
@@ -183,7 +204,17 @@ case "$command_name" in
     # container image of that release. It never follows a mutable "latest" image tag.
     command -v curl >/dev/null 2>&1 || fail "curl is required to download the release files."
     command -v tar >/dev/null 2>&1 || fail "tar is required to unpack the release files."
-    version="${2:-${AHOVA_BRIDGE_VERSION:-}}"
+    version=""
+    allow_unprotected=false
+    shift
+    for argument in "$@"; do
+      case "$argument" in
+        --allow-unprotected) allow_unprotected=true ;;
+        -*) fail "Unknown update option ${argument}." ;;
+        *) version="$argument" ;;
+      esac
+    done
+    version="${version:-${AHOVA_BRIDGE_VERSION:-}}"
     if [ -z "$version" ]; then
       version=$(curl --fail --silent --show-error --location \
         -H "Accept: application/vnd.github+json" \
@@ -195,16 +226,35 @@ case "$command_name" in
     printf '%s' "$version" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' >/dev/null \
       || fail "\"${version}\" is not a release tag such as v0.2.0."
     download_directory=$(mktemp -d "${TMPDIR:-/tmp}/ahova-bridge-update.XXXXXX")
-    trap 'rm -rf "$download_directory"' EXIT INT TERM
+    trap 'rm -rf "$download_directory"' EXIT
+    trap 'exit 130' INT TERM
     fetch_release "$version" "$download_directory"
+    # release.env first shipped with the release that locks the setup page behind the setup
+    # token. Anything older serves that page to every local process without it.
+    if [ ! -f "${download_directory}/ahova-bridge/release.env" ] && [ "$allow_unprotected" != "true" ]; then
+      fail "Release ${version} predates the setup token: its setup page is open to any local program. Nothing was changed. To install it anyway, run ./ahova-bridge update ${version} --allow-unprotected"
+    fi
     image=$(release_image "$version" "$download_directory")
+    # Keep what is about to be replaced, so a failed start can be undone and local edits to
+    # compose.yaml are not lost.
+    [ ! -f .env ] || cp -p .env "${download_directory}/previous.env"
+    [ ! -f compose.yaml ] || cp -p compose.yaml "${download_directory}/previous.compose.yaml"
+    if [ -f compose.yaml ] \
+      && ! cmp -s compose.yaml "${download_directory}/ahova-bridge/compose.yaml"; then
+      cp -p compose.yaml compose.yaml.bak
+      printf '%s\n' "compose.yaml differs from release ${version} and will be replaced. Your copy was saved as compose.yaml.bak; re-apply any local changes from it."
+    fi
     cp "${download_directory}/ahova-bridge/compose.yaml" compose.yaml
     cp "${download_directory}/ahova-bridge/.env.example" .env.example
     set_env AHOVA_BRIDGE_VERSION "$version"
     set_env AHOVA_BRIDGE_IMAGE "$image"
     printf '%s\n' "Pinned container image ${image}"
-    docker compose pull
-    docker compose up -d
+    if ! docker compose pull || ! docker compose up -d; then
+      [ ! -f "${download_directory}/previous.env" ] || cp -p "${download_directory}/previous.env" .env
+      [ ! -f "${download_directory}/previous.compose.yaml" ] \
+        || cp -p "${download_directory}/previous.compose.yaml" compose.yaml
+      fail "Release ${version} could not be pulled or started. The previous pin, compose.yaml and helper were restored; run ./ahova-bridge start to return to the previous release."
+    fi
     printf '%s\n' "Updated to ${version}. Run ./ahova-bridge doctor after the first heartbeat."
     # Replace this helper last and atomically; releases older than the verified updater keep
     # the current helper so a rollback cannot remove verification.
@@ -223,7 +273,8 @@ case "$command_name" in
     chmod 700 "$backup_directory"
     backup_name="ahova-bridge-state-$(date -u +%Y%m%dT%H%M%SZ).tgz"
     docker compose stop bridge
-    trap 'docker compose start bridge >/dev/null 2>&1 || true' EXIT INT TERM
+    trap 'docker compose start bridge >/dev/null 2>&1 || true' EXIT
+    trap 'exit 130' INT TERM
     docker compose run --rm --no-deps -v "${backup_directory}:/backup" \
       --entrypoint sh bridge -c "tar -czf /backup/${backup_name} -C /var/lib/ahova-bridge ."
     docker compose start bridge

@@ -109,8 +109,14 @@ Write-Host "Pinned container image $image"
 
 Push-Location $installDirectory
 try {
-    if ($env:AHOVA_BRIDGE_SKIP_PULL -ne "true") { docker compose pull }
+    # Native commands do not raise PowerShell errors; stop here rather than wait for a
+    # container that was never started.
+    if ($env:AHOVA_BRIDGE_SKIP_PULL -ne "true") {
+        docker compose pull
+        if ($LASTEXITCODE -ne 0) { throw "docker compose pull failed with exit code $LASTEXITCODE. Check the registry connection and run the installer again." }
+    }
     docker compose up -d
+    if ($LASTEXITCODE -ne 0) { throw "docker compose up failed with exit code $LASTEXITCODE. Run .\ahova-bridge.ps1 doctor." }
 } finally {
     Pop-Location
 }
@@ -143,7 +149,11 @@ try {
     $ErrorActionPreference = $previousPreference
     Pop-Location
 }
-if ($setupToken -match '^[A-Za-z0-9-]+$') { $setupUrl = "$setupUrl/#setup-token=$setupToken" }
-Write-Host "Ahova Bridge is running. Open $setupUrl"
-Write-Host "Keep that link private. Later, run .\ahova-bridge.ps1 open to return to setup."
-if ($env:AHOVA_BRIDGE_SKIP_OPEN -ne "true") { Start-Process $setupUrl }
+# The token is handed to the browser and never printed, so installer output stays safe to share.
+Write-Host "Ahova Bridge is running. Its setup page is $setupUrl"
+Write-Host "Run .\ahova-bridge.ps1 open to open it unlocked on this computer,"
+Write-Host "and .\ahova-bridge.ps1 token to print the setup token (keep it private)."
+if ($env:AHOVA_BRIDGE_SKIP_OPEN -ne "true") {
+    if ($setupToken -match '^[A-Za-z0-9-]+$') { Start-Process "$setupUrl/#setup-token=$setupToken" }
+    else { Start-Process $setupUrl }
+}

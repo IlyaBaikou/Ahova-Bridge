@@ -14,6 +14,28 @@ setup_url="http://127.0.0.1:7433"
 say() { printf '%s\n' "$*"; }
 fail() { printf 'Ahova Bridge: %s\n' "$*" >&2; exit 1; }
 
+# Opens the setup page already unlocked. A URL handed to open/xdg-open stays visible in the
+# process list, so the browser is given a private, short-lived local file that carries the
+# token to the page instead. Returns 1 when no browser opener is available.
+open_setup_page() {
+  page_url="$1"; page_token="$2"; page_home="$3"
+  if command -v open >/dev/null 2>&1; then opener=open
+  elif command -v xdg-open >/dev/null 2>&1; then opener=xdg-open
+  else return 1
+  fi
+  if [ -z "$page_token" ]; then "$opener" "$page_url" >/dev/null 2>&1 || true; return 0; fi
+  page_directory=$(mktemp -d "${page_home}/ahova-bridge-open.XXXXXX") || return 1
+  (
+    umask 077
+    printf '%s\n' '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">' \
+      "<script>location.replace(\"${page_url}/#setup-token=${page_token}\")</script>" \
+      > "${page_directory}/open.html"
+  )
+  "$opener" "${page_directory}/open.html" >/dev/null 2>&1 || true
+  ( sleep 20; rm -rf "$page_directory" ) >/dev/null 2>&1 &
+  return 0
+}
+
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1
   elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d ' ' -f 1
@@ -107,7 +129,8 @@ if [ -d "$install_directory" ] && [ -n "$(find "$install_directory" -mindepth 1 
 fi
 
 download_directory=$(mktemp -d "${TMPDIR:-/tmp}/ahova-bridge-install.XXXXXX")
-trap 'rm -rf "$download_directory"' EXIT INT TERM
+trap 'rm -rf "$download_directory"' EXIT
+trap 'exit 130' INT TERM
 say "Downloading Ahova Bridge ${version}…"
 fetch_release "$version" "$download_directory"
 image=$(release_image "$version" "$download_directory")
@@ -137,20 +160,18 @@ say "Waiting for the local setup page…"
 attempt=0
 while [ "$attempt" -lt 30 ]; do
   if curl --fail --silent "${setup_url}/health/live" >/dev/null 2>&1; then
-    # The setup page is locked with a token that only this machine can read. Passing it in
-    # the URL fragment keeps it out of request logs and unlocks the page in one step.
+    # The setup page is locked with a token that only this machine can read. It is handed to
+    # the browser directly and never printed, so installer output stays safe to share.
     setup_token=$(cd "$install_directory" && docker compose exec -T bridge \
       sh -c 'cat "${Bridge__StateDirectory:-/var/lib/ahova-bridge}/setup-token"' </dev/null 2>/dev/null \
       | tr -d '\r\n' || true)
     case "$setup_token" in *[!A-Za-z0-9-]*) setup_token="" ;; esac
-    if [ -n "$setup_token" ]; then setup_url="${setup_url}/#setup-token=${setup_token}"; fi
-    say "Ahova Bridge is running. Open ${setup_url}"
-    say "Keep that link private. Later, run ${install_directory}/ahova-bridge open to return to setup"
-    say "and ${install_directory}/ahova-bridge doctor to check it."
+    say "Ahova Bridge is running. Its setup page is ${setup_url}"
+    say "Run ${install_directory}/ahova-bridge open to open it unlocked on this computer,"
+    say "${install_directory}/ahova-bridge token to print the setup token (keep it private),"
+    say "and ${install_directory}/ahova-bridge doctor to check the installation."
     if [ "${AHOVA_BRIDGE_SKIP_OPEN:-false}" != "true" ]; then
-      if command -v open >/dev/null 2>&1; then open "$setup_url" >/dev/null 2>&1 || true
-      elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$setup_url" >/dev/null 2>&1 || true
-      fi
+      open_setup_page "$setup_url" "$setup_token" "$install_directory" || true
     fi
     exit 0
   fi

@@ -1,11 +1,19 @@
 param(
     [Parameter(Position=0)][string]$Command = "help",
-    [Parameter(Position=1)][string]$Option = ""
+    [Parameter(Position=1)][string]$Option = "",
+    [Parameter(Position=2)][string]$Extra = ""
 )
 $ErrorActionPreference = "Stop"
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 $releaseBase = if ($env:AHOVA_BRIDGE_RELEASE_URL) { $env:AHOVA_BRIDGE_RELEASE_URL } else { "https://github.com/IlyaBaikou/Ahova-Bridge/releases/download" }
 $imageRepository = "ghcr.io/ilyabaikou/ahova-bridge"
+
+# Native commands do not raise PowerShell errors: a failed docker call must stop the script
+# before anything that depends on it (a new pin, a replaced helper) is treated as done.
+function Invoke-AhovaBridgeDocker {
+    docker @args
+    if ($LASTEXITCODE -ne 0) { throw "docker $($args -join ' ') failed with exit code $LASTEXITCODE." }
+}
 
 # The setup page only unlocks with a token stored in Bridge's owner-only state volume.
 function Get-AhovaBridgeSetupToken {
@@ -85,12 +93,12 @@ try {
         }
         "token" {
             if ($Option -eq "--rotate") {
-                docker compose exec -T bridge sh -c 'rm -f ${Bridge__StateDirectory:-/var/lib/ahova-bridge}/setup-token'
-                docker compose restart bridge
+                Invoke-AhovaBridgeDocker compose exec -T bridge sh -c 'rm -f ${Bridge__StateDirectory:-/var/lib/ahova-bridge}/setup-token'
+                Invoke-AhovaBridgeDocker compose restart bridge
                 for ($attempt = 0; $attempt -lt 30 -and -not (Get-AhovaBridgeSetupToken); $attempt++) { Start-Sleep -Seconds 1 }
             }
             $setupToken = Get-AhovaBridgeSetupToken
-            if (-not $setupToken) { throw "No setup token yet. Start Bridge with .\ahova-bridge.ps1 start, or read it from .\ahova-bridge.ps1 logs." }
+            if (-not $setupToken) { throw "No setup token yet. Start Bridge with .\ahova-bridge.ps1 start and try again." }
             Write-Output $setupToken
         }
         "storage" {
@@ -103,19 +111,22 @@ try {
             $updatedLines = @($lines) + "BRIDGE_STORAGE_HOST_PATH='$escapedPath'"
             [System.IO.File]::WriteAllLines($envPath, $updatedLines,
                 [System.Text.UTF8Encoding]::new($false))
-            docker compose up -d --force-recreate bridge
+            Invoke-AhovaBridgeDocker compose up -d --force-recreate bridge
             Write-Host "Family storage folder: $storagePath"
             Write-Host "Bridge restarted. Open the setup page and select Save and test."
         }
         "status" { docker compose ps bridge }
         "logs" { docker compose logs --tail $(if ($Option) { $Option } else { "100" }) bridge }
-        "start" { docker compose up -d }
-        "stop" { docker compose stop bridge }
-        "restart" { docker compose restart bridge }
+        "start" { Invoke-AhovaBridgeDocker compose up -d }
+        "stop" { Invoke-AhovaBridgeDocker compose stop bridge }
+        "restart" { Invoke-AhovaBridgeDocker compose restart bridge }
         "update" {
             # Moves to a published release whose operator archive matches its SHA-256, then pins
             # the container image of that release. It never follows a mutable "latest" tag.
-            $version = if ($Option) { $Option } else { $env:AHOVA_BRIDGE_VERSION }
+            $allowUnprotected = @($Option, $Extra) -contains "--allow-unprotected"
+            $requested = @($Option, $Extra) | Where-Object { $_ -and $_ -ne "--allow-unprotected" } | Select-Object -First 1
+            if ($requested -and "$requested".StartsWith("-")) { throw "Unknown update option $requested." }
+            $version = if ($requested) { $requested } else { $env:AHOVA_BRIDGE_VERSION }
             if (-not $version) {
                 $release = Invoke-RestMethod "https://api.github.com/repos/IlyaBaikou/Ahova-Bridge/releases/latest" -Headers @{ Accept = "application/vnd.github+json" }
                 $version = $release.tag_name
@@ -130,14 +141,38 @@ try {
                 Get-AhovaBridgeRelease $version $downloadDirectory
                 $image = Get-AhovaBridgeImage $version $downloadDirectory
                 $source = Join-Path $downloadDirectory "ahova-bridge"
-                Copy-Item (Join-Path $source "compose.yaml") (Join-Path $scriptDirectory "compose.yaml") -Force
-                Copy-Item (Join-Path $source ".env.example") (Join-Path $scriptDirectory ".env.example") -Force
+                # release.env first shipped with the release that locks the setup page behind the
+                # setup token. Anything older serves that page to every local process without it.
+                if (-not (Test-Path (Join-Path $source "release.env")) -and -not $allowUnprotected) {
+                    throw "Release $version predates the setup token: its setup page is open to any local program. Nothing was changed. To install it anyway, run .\ahova-bridge.ps1 update $version --allow-unprotected"
+                }
+                # Keep what is about to be replaced, so a failed start can be undone and local
+                # edits to compose.yaml are not lost.
+                $composePath = Join-Path $scriptDirectory "compose.yaml"
                 $envPath = Join-Path $scriptDirectory ".env"
+                $previousCompose = Join-Path $downloadDirectory "previous.compose.yaml"
+                $previousEnv = Join-Path $downloadDirectory "previous.env"
+                if (Test-Path $envPath) { Copy-Item $envPath $previousEnv -Force }
+                if (Test-Path $composePath) {
+                    Copy-Item $composePath $previousCompose -Force
+                    if ((Get-FileHash $composePath).Hash -ne (Get-FileHash (Join-Path $source "compose.yaml")).Hash) {
+                        Copy-Item $composePath "$composePath.bak" -Force
+                        Write-Warning "compose.yaml differs from release $version and will be replaced. Your copy was saved as compose.yaml.bak; re-apply any local changes from it."
+                    }
+                }
+                Copy-Item (Join-Path $source "compose.yaml") $composePath -Force
+                Copy-Item (Join-Path $source ".env.example") (Join-Path $scriptDirectory ".env.example") -Force
                 Set-AhovaBridgeEnv $envPath "AHOVA_BRIDGE_VERSION" $version
                 Set-AhovaBridgeEnv $envPath "AHOVA_BRIDGE_IMAGE" $image
                 Write-Host "Pinned container image $image"
-                docker compose pull
-                docker compose up -d
+                try {
+                    Invoke-AhovaBridgeDocker compose pull
+                    Invoke-AhovaBridgeDocker compose up -d
+                } catch {
+                    if (Test-Path $previousEnv) { Copy-Item $previousEnv $envPath -Force }
+                    if (Test-Path $previousCompose) { Copy-Item $previousCompose $composePath -Force }
+                    throw "Release $version could not be pulled or started. The previous pin, compose.yaml and helper were restored; run .\ahova-bridge.ps1 start to return to the previous release. ($_)"
+                }
                 Write-Host "Updated to $version. Run doctor after the first heartbeat."
                 # Releases older than the verified updater keep the current helper so a rollback
                 # cannot remove verification. PowerShell has already parsed this file.
@@ -152,9 +187,9 @@ try {
             $backupDirectory = if ($Option) { $Option } else { Join-Path $scriptDirectory "backups" }
             New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
             $backupName = "ahova-bridge-state-$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')).tgz"
-            docker compose stop bridge
+            Invoke-AhovaBridgeDocker compose stop bridge
             try {
-                docker compose run --rm --no-deps -v "${backupDirectory}:/backup" --entrypoint sh bridge -c "tar -czf /backup/$backupName -C /var/lib/ahova-bridge ."
+                Invoke-AhovaBridgeDocker compose run --rm --no-deps -v "${backupDirectory}:/backup" --entrypoint sh bridge -c "tar -czf /backup/$backupName -C /var/lib/ahova-bridge ."
             } finally {
                 docker compose start bridge
             }
@@ -162,8 +197,8 @@ try {
             Write-Host "This archive contains the installation credential. Store it privately."
         }
         "doctor" {
-            docker compose version | Out-Null
-            docker compose config --quiet
+            Invoke-AhovaBridgeDocker compose version | Out-Null
+            Invoke-AhovaBridgeDocker compose config --quiet
             Write-Host "OK: Docker and configuration"
             docker compose ps bridge
             Invoke-WebRequest "http://127.0.0.1:7433/health/live" -UseBasicParsing | Out-Null
@@ -179,10 +214,10 @@ try {
             if ($Option -eq "--purge-local-state") {
                 $confirmation = Read-Host "Type PURGE to remove the local pairing credential and receipts"
                 if ($confirmation -ne "PURGE") { throw "Cancelled." }
-                docker compose down --volumes
+                Invoke-AhovaBridgeDocker compose down --volumes
                 Write-Host "Container and Bridge state removed. Family files were kept."
             } else {
-                docker compose down
+                Invoke-AhovaBridgeDocker compose down
                 Write-Host "Container removed. Bridge state and family files were kept."
             }
         }
@@ -190,6 +225,7 @@ try {
             Write-Host "Usage: .\ahova-bridge.ps1 <open|token|doctor|storage|status|logs|start|stop|restart|update|backup|uninstall>"
             Write-Host "open unlocks the setup page; token prints the setup token (--rotate replaces it)."
             Write-Host "update moves to the latest verified release, or to the release tag you name."
+            Write-Host "A release from before the setup token needs: update <tag> --allow-unprotected"
             Write-Host "Use uninstall --purge-local-state only after revoking Bridge in Ahova."
         }
     }

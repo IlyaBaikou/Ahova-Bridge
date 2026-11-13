@@ -5,7 +5,8 @@ set -eu
 
 repository=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ahova-bridge-install-test.XXXXXX")
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
 real_curl=$(command -v curl)
 digest="sha256:$(printf 'a%.0s' 1 2 3 4 5 6 7 8)$(printf 'b%.0s' 1 2 3 4 5 6 7 8)$(printf 'c%.0s' 1 2 3 4 5 6 7 8)$(printf 'd%.0s' 1 2 3 4 5 6 7 8)$(printf 'e%.0s' 1 2 3 4 5 6 7 8)$(printf 'f%.0s' 1 2 3 4 5 6 7 8)$(printf '0%.0s' 1 2 3 4 5 6 7 8)$(printf '1%.0s' 1 2 3 4 5 6 7 8)"
 
@@ -40,15 +41,34 @@ mkdir -p "$work/bin"
 cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env sh
 printf '%s\n' "$*" >> "$AHOVA_TEST_DOCKER_LOG"
-case "$*" in *"exec -T bridge"*) printf 'TEST-AAAA-BBBB-CCCC-DDDD-EEEE\n' ;; esac
+case "$*" in
+  *"exec -T bridge"*) printf 'TEST-AAAA-BBBB-CCCC-DDDD-EEEE\n' ;;
+  *"compose pull"*) [ "${AHOVA_TEST_FAIL_PULL:-}" != "true" ] || exit 1 ;;
+  *"compose logs"*) printf 'bridge  | info: The setup page is locked.\n' ;;
+esac
 exit 0
 STUB
+# Records what a browser opener is given, and what the file it is handed contains.
+cat > "$work/bin/open" <<'STUB'
+#!/usr/bin/env sh
+printf '%s\n' "$*" >> "$AHOVA_TEST_OPEN_LOG"
+[ ! -f "$1" ] || cat "$1" >> "$AHOVA_TEST_OPEN_LOG.page"
+exit 0
+STUB
+printf '#!/usr/bin/env sh\nexit 0\n' > "$work/bin/sleep"
 cat > "$work/bin/curl" <<STUB
 #!/usr/bin/env sh
-case "\$*" in *"/health/live"*) exit 0 ;; esac
+case "\$*" in *"/health/live"*) [ "\${AHOVA_TEST_UNHEALTHY:-}" != "true" ] || exit 22; exit 0 ;; esac
 exec "$real_curl" "\$@"
 STUB
-chmod +x "$work/bin/docker" "$work/bin/curl"
+chmod +x "$work/bin/docker" "$work/bin/curl" "$work/bin/open" "$work/bin/sleep"
+export AHOVA_TEST_OPEN_LOG="$work/open.log"
+
+run_helper() {
+  directory="$1"; shift
+  (cd "$directory" && PATH="$work/bin:$PATH" AHOVA_TEST_DOCKER_LOG="$work/docker.log" \
+    AHOVA_BRIDGE_RELEASE_URL="file://$work/releases" ./ahova-bridge "$@")
+}
 
 run_install() {
   PATH="$work/bin:$PATH" AHOVA_TEST_DOCKER_LOG="$work/docker.log" \
@@ -62,14 +82,14 @@ make_release v9.9.8 false
 make_release v9.9.7 true
 make_release v9.9.10 true
 
-# 1. A verified release installs, pins the release digest, and prints an unlocked setup link.
+# 1. A verified release installs and pins the release digest without printing the setup token.
 output=$(run_install "$work/a" v9.9.9)
 [ -x "$work/a/ahova-bridge" ] && [ -f "$work/a/compose.yaml" ] || die "files were not installed"
 grep -qx "AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:9.9.9@$digest" "$work/a/.env" \
   || die "image digest was not pinned"
 grep -qx "AHOVA_BRIDGE_VERSION=v9.9.9" "$work/a/.env" || die "version was not recorded"
-printf '%s' "$output" | grep -q "#setup-token=TEST-AAAA-BBBB-CCCC-DDDD-EEEE" \
-  || die "setup link was not printed"
+printf '%s' "$output" | grep -q "TEST-AAAA" && die "installer printed the setup token"
+printf '%s' "$output" | grep -q "ahova-bridge open" || die "installer did not explain how to open setup"
 grep -q ":latest" "$work/a/.env" && die ".env follows latest"
 pass "verified install pins the release image digest"
 
@@ -133,5 +153,55 @@ token=$(cd "$work/a" && PATH="$work/bin:$PATH" AHOVA_TEST_DOCKER_LOG="$work/dock
 [ "$token" = "TEST-AAAA-BBBB-CCCC-DDDD-EEEE" ] || die "token command did not print the token"
 grep -q "TEST-AAAA" "$work/docker.log" && die "token leaked into a docker command line"
 pass "token command reads the setup token"
+
+# 10. A release from before the setup token is refused unless explicitly allowed.
+if run_helper "$work/a" update v9.9.8 >/dev/null 2>"$work/error"; then
+  die "update silently moved to a release without the setup token"
+fi
+grep -q "predates the setup token" "$work/error" || die "downgrade refusal was not explained"
+grep -qx "AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:9.9.10@$digest" "$work/a/.env" \
+  || die "refused downgrade changed the pin"
+run_helper "$work/a" update v9.9.8 --allow-unprotected >/dev/null
+grep -qx "AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:9.9.8" "$work/a/.env" \
+  || die "explicitly allowed downgrade did not happen"
+grep -q "allow-unprotected" "$work/a/ahova-bridge" || die "downgrade replaced the verifying helper"
+pass "update refuses releases without the setup token unless allowed"
+
+# 11. update keeps a copy of a locally edited compose.yaml and says so.
+printf '# synthetic local edit\n' >> "$work/a/compose.yaml"
+output=$(run_helper "$work/a" update v9.9.10)
+grep -q "synthetic local edit" "$work/a/compose.yaml.bak" || die "edited compose.yaml was not backed up"
+grep -q "synthetic local edit" "$work/a/compose.yaml" && die "compose.yaml was not replaced"
+printf '%s' "$output" | grep -q "compose.yaml.bak" || die "compose.yaml replacement was not announced"
+pass "update backs up an edited compose.yaml"
+
+# 12. A release that cannot be pulled leaves the previous pin, compose file and helper.
+make_release v9.9.11 true
+printf '# synthetic current helper\n' >> "$work/a/ahova-bridge"
+# A subshell keeps the variable from outliving the call, as POSIX sh would otherwise do.
+if (export AHOVA_TEST_FAIL_PULL=true; run_helper "$work/a" update v9.9.11) >/dev/null 2>"$work/error"; then
+  die "update reported success after a failed pull"
+fi
+grep -qx "AHOVA_BRIDGE_IMAGE=ghcr.io/ilyabaikou/ahova-bridge:9.9.10@$digest" "$work/a/.env" \
+  || die "failed pull left the new pin"
+grep -qx "AHOVA_BRIDGE_VERSION=v9.9.10" "$work/a/.env" || die "failed pull left the new version"
+grep -q "synthetic current helper" "$work/a/ahova-bridge" || die "failed pull replaced the helper"
+pass "failed pull restores the previous release"
+
+# 13. open hands the token to the browser in a private file, never on a command line.
+: > "$work/open.log"; rm -f "$work/open.log.page"
+run_helper "$work/a" open
+grep -q "TEST-AAAA" "$work/open.log" && die "setup token was passed as a browser argument"
+grep -q "setup-token=TEST-AAAA-BBBB-CCCC-DDDD-EEEE" "$work/open.log.page" \
+  || die "open did not hand the token to the page"
+pass "open keeps the setup token out of the process list"
+
+# 14. Installer failure output, which people send to support, carries no setup token.
+if output=$(export AHOVA_TEST_UNHEALTHY=true; run_install "$work/g" v9.9.10 2>&1); then
+  die "installer reported success for an unhealthy container"
+fi
+printf '%s' "$output" | grep -q "did not become healthy" || die "installer failure was not explained"
+printf '%s' "$output" | grep -q "TEST-AAAA" && die "installer failure output contains the setup token"
+pass "installer failure output has no setup token"
 
 printf '%s\n' "Installer checks passed."
