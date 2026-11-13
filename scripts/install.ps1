@@ -1,13 +1,72 @@
 $ErrorActionPreference = "Stop"
 
-$repository = if ($env:AHOVA_BRIDGE_SOURCE_URL) { $env:AHOVA_BRIDGE_SOURCE_URL } else { "https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge" }
+# Installs a published Ahova Bridge release. The operator archive is checked against the
+# release's SHA-256 before anything is unpacked, and the container image is pinned to that
+# release in .env. Nothing here follows a mutable "latest" image tag.
+$releaseBase = if ($env:AHOVA_BRIDGE_RELEASE_URL) { $env:AHOVA_BRIDGE_RELEASE_URL } else { "https://github.com/IlyaBaikou/Ahova-Bridge/releases/download" }
+$imageRepository = "ghcr.io/ilyabaikou/ahova-bridge"
 $version = $env:AHOVA_BRIDGE_VERSION
 $installDirectory = if ($env:AHOVA_BRIDGE_INSTALL_DIR) { $env:AHOVA_BRIDGE_INSTALL_DIR } else { Join-Path (Get-Location) "ahova-bridge" }
+$setupUrl = "http://127.0.0.1:7433"
+
+# Downloads ahova-bridge-<version>.tar.gz, verifies it, and unpacks it into $Directory.
+function Get-AhovaBridgeRelease([string]$Version, [string]$Directory) {
+    $archive = "ahova-bridge-$Version.tar.gz"
+    $archivePath = Join-Path $Directory $archive
+    Invoke-WebRequest "$releaseBase/$Version/$archive" -OutFile $archivePath -UseBasicParsing
+    $expected = $env:AHOVA_BRIDGE_SHA256
+    if (-not $expected) {
+        $checksumPath = Join-Path $Directory "archive.sha256"
+        try {
+            Invoke-WebRequest "$releaseBase/$Version/ahova-bridge-$Version.sha256" -OutFile $checksumPath -UseBasicParsing
+        } catch {
+            throw "Release $Version has no published checksum. Nothing was changed."
+        }
+        $expected = ((Get-Content $checksumPath -TotalCount 1) -split '\s+')[0]
+    }
+    $expected = "$expected".Trim().ToLowerInvariant()
+    if ($expected -notmatch '^[0-9a-f]{64}$') { throw "The checksum for $Version is malformed. Nothing was changed." }
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $archivePath).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "Checksum mismatch for $archive (expected $expected, got $actual). Nothing was changed."
+    }
+    $entries = @(tar -tzf $archivePath)
+    if ($LASTEXITCODE -ne 0) { throw "$archive could not be read. Nothing was changed." }
+    if ($entries | Where-Object { $_ -match '(^[/\\]|^[A-Za-z]:|(^|[/\\])\.\.([/\\]|$))' }) {
+        throw "$archive contains an unsafe path. Nothing was changed."
+    }
+    tar -xzf $archivePath -C $Directory
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $Directory "ahova-bridge/compose.yaml"))) {
+        throw "$archive is not an Ahova Bridge operator archive. Nothing was changed."
+    }
+    Write-Host "Verified $archive (sha256 $actual)."
+}
+
+# Prefers the immutable digest recorded by the release; older releases pin their version tag.
+function Get-AhovaBridgeImage([string]$Version, [string]$Directory) {
+    $releaseEnv = Join-Path $Directory "ahova-bridge/release.env"
+    if (Test-Path $releaseEnv) {
+        $pattern = '^AHOVA_BRIDGE_IMAGE=(' + [regex]::Escape($imageRepository) + ':[A-Za-z0-9._-]+@sha256:[0-9a-f]{64})$'
+        foreach ($line in Get-Content $releaseEnv) {
+            if ($line -cmatch $pattern) { return $Matches[1] }
+        }
+    }
+    return "${imageRepository}:$($Version -replace '^v', '')"
+}
+
+function Set-AhovaBridgeEnv([string]$Path, [string]$Key, [string]$Value) {
+    $lines = if (Test-Path $Path) { @(Get-Content $Path | Where-Object { $_ -notmatch "^$([regex]::Escape($Key))=" }) } else { @() }
+    [System.IO.File]::WriteAllLines($Path, [string[]](@($lines) + "$Key=$Value"),
+        [System.Text.UTF8Encoding]::new($false))
+}
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw "Docker Desktop is required. Install it and start Docker before running this installer."
 }
 docker compose version | Out-Null
+if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
+    throw "tar is required to unpack the release files. It ships with Windows 10 1803 and later."
+}
 
 if (-not $version) {
     Write-Host "Finding the latest stable Ahova Bridge release..."
@@ -15,19 +74,38 @@ if (-not $version) {
     $version = $release.tag_name
     if (-not $version) { throw "Could not determine the latest stable release. Set AHOVA_BRIDGE_VERSION to a release tag and try again." }
 }
+if ($version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
+    throw "`"$version`" is not a release tag such as v0.2.0."
+}
 
 if ((Test-Path $installDirectory) -and (Get-ChildItem $installDirectory -Force -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $installDirectory "compose.yaml"))) {
     throw "$installDirectory is not empty. Set AHOVA_BRIDGE_INSTALL_DIR to another folder."
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $installDirectory "family-files") | Out-Null
-Write-Host "Installing Ahova Bridge $version in $installDirectory..."
-Invoke-WebRequest "$repository/$version/compose.yaml" -OutFile (Join-Path $installDirectory "compose.yaml")
-Invoke-WebRequest "$repository/$version/.env.example" -OutFile (Join-Path $installDirectory ".env.example")
-Invoke-WebRequest "$repository/$version/scripts/ahova-bridge.ps1" -OutFile (Join-Path $installDirectory "ahova-bridge.ps1")
-if (-not (Test-Path (Join-Path $installDirectory ".env"))) {
-    Copy-Item (Join-Path $installDirectory ".env.example") (Join-Path $installDirectory ".env")
+$downloadDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "ahova-bridge-install-$([System.Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Force -Path $downloadDirectory | Out-Null
+try {
+    Write-Host "Downloading Ahova Bridge $version..."
+    Get-AhovaBridgeRelease $version $downloadDirectory
+    $image = Get-AhovaBridgeImage $version $downloadDirectory
+
+    New-Item -ItemType Directory -Force -Path (Join-Path $installDirectory "family-files") | Out-Null
+    Write-Host "Installing Ahova Bridge $version in $installDirectory..."
+    $source = Join-Path $downloadDirectory "ahova-bridge"
+    Copy-Item (Join-Path $source "compose.yaml") (Join-Path $installDirectory "compose.yaml") -Force
+    Copy-Item (Join-Path $source ".env.example") (Join-Path $installDirectory ".env.example") -Force
+    Copy-Item (Join-Path $source "ahova-bridge.ps1") (Join-Path $installDirectory "ahova-bridge.ps1") -Force
+} finally {
+    Remove-Item $downloadDirectory -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+$envPath = Join-Path $installDirectory ".env"
+if (-not (Test-Path $envPath)) {
+    Copy-Item (Join-Path $installDirectory ".env.example") $envPath
+}
+Set-AhovaBridgeEnv $envPath "AHOVA_BRIDGE_VERSION" $version
+Set-AhovaBridgeEnv $envPath "AHOVA_BRIDGE_IMAGE" $image
+Write-Host "Pinned container image $image"
 
 Push-Location $installDirectory
 try {
@@ -38,14 +116,34 @@ try {
 }
 
 Write-Host "Waiting for the local setup page..."
-for ($attempt = 0; $attempt -lt 30; $attempt++) {
+$ready = $false
+for ($attempt = 0; $attempt -lt 30 -and -not $ready; $attempt++) {
     try {
-        Invoke-WebRequest "http://127.0.0.1:7433/health/live" -UseBasicParsing | Out-Null
-        Write-Host "Ahova Bridge is running. Opening http://127.0.0.1:7433"
-        if ($env:AHOVA_BRIDGE_SKIP_OPEN -ne "true") { Start-Process "http://127.0.0.1:7433" }
-        exit 0
+        Invoke-WebRequest "$setupUrl/health/live" -UseBasicParsing | Out-Null
+        $ready = $true
     } catch {
         Start-Sleep -Seconds 1
     }
 }
-throw "The container started but the local setup page did not become healthy. Run .\ahova-bridge.ps1 doctor."
+if (-not $ready) {
+    throw "The container started but the local setup page did not become healthy. Run .\ahova-bridge.ps1 doctor."
+}
+
+# The setup page is locked with a token that only this machine can read. Passing it in the
+# URL fragment keeps it out of request logs and unlocks the page in one step.
+$setupToken = ""
+Push-Location $installDirectory
+try {
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    $setupToken = "$(docker compose exec -T bridge sh -c 'cat ${Bridge__StateDirectory:-/var/lib/ahova-bridge}/setup-token' 2>$null)".Trim()
+} catch {
+    $setupToken = ""
+} finally {
+    $ErrorActionPreference = $previousPreference
+    Pop-Location
+}
+if ($setupToken -match '^[A-Za-z0-9-]+$') { $setupUrl = "$setupUrl/#setup-token=$setupToken" }
+Write-Host "Ahova Bridge is running. Open $setupUrl"
+Write-Host "Keep that link private. Later, run .\ahova-bridge.ps1 open to return to setup."
+if ($env:AHOVA_BRIDGE_SKIP_OPEN -ne "true") { Start-Process $setupUrl }

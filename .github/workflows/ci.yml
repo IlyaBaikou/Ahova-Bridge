@@ -23,7 +23,8 @@ jobs:
       - run: dotnet restore Ahova.Bridge.slnx
       - run: dotnet format Ahova.Bridge.slnx --verify-no-changes --no-restore
       - run: dotnet test Ahova.Bridge.slnx --no-restore
-      - run: sh -n scripts/install.sh scripts/ahova-bridge.sh scripts/publish-wiki.sh
+      - run: sh -n scripts/install.sh scripts/ahova-bridge.sh scripts/publish-wiki.sh scripts/test-install.sh
+      - run: sh scripts/test-install.sh
       - name: Parse PowerShell helpers
         shell: pwsh
         run: >-
