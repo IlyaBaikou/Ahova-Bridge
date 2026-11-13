@@ -78,6 +78,9 @@ internal sealed class BridgeWorker(
                 new BridgeHeartbeatRequest(runtimeState.Version, runtimeState.Capabilities,
                     DateTimeOffset.UtcNow), cancellationToken);
             runtimeState.ReportControlPlaneContact(DateTimeOffset.UtcNow);
+            // Keeps the unauthenticated readiness endpoint current without letting its
+            // callers trigger credentialed storage requests themselves.
+            await runtimeState.SnapshotAsync(HealthProbe.Fresh, cancellationToken);
             nextHeartbeatAt = DateTimeOffset.UtcNow.AddSeconds(
                 settings.HeartbeatIntervalSeconds);
         }

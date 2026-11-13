@@ -30,9 +30,13 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
         using var client = factory.CreateClient();
 
         using var health = await client.GetAsync("/health/live");
-        var status = await client.GetFromJsonAsync<BridgeRuntimeStatus>("/api/v1/status");
+        using var anonymous = await client.GetAsync("/api/v1/status");
+        using var unlocked = await GetWithNonceAsync(client, "/api/v1/status",
+            await UnlockAsync(factory, client));
+        var status = await unlocked.Content.ReadFromJsonAsync<BridgeRuntimeStatus>();
 
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
         Assert.NotNull(status);
         Assert.False(status.Paired);
         Assert.Null(status.InstallationId);
@@ -55,7 +59,7 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
                     ["Bridge:ControlPlaneBaseUrl"] = "http://127.0.0.1:5097",
                 })));
         using var client = factory.CreateClient();
-        var session = await client.GetFromJsonAsync<JsonElement>("/api/v1/setup/session");
+        var session = await UnlockAsync(factory, client);
         var store = factory.Services.GetRequiredService<IInstallationCredentialStore>();
         await store.SaveAsync((await store.CreateCandidateAsync(CancellationToken.None)) with
         {
@@ -400,10 +404,13 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
         await using var factory = Factory();
         using var client = factory.CreateClient();
 
-        var diagnostic = await client.GetFromJsonAsync<BridgeDiagnostics>(
-            "/api/v1/diagnostics");
+        using var anonymous = await client.GetAsync("/api/v1/diagnostics");
+        using var unlocked = await GetWithNonceAsync(client, "/api/v1/diagnostics",
+            await UnlockAsync(factory, client));
+        var diagnostic = await unlocked.Content.ReadFromJsonAsync<BridgeDiagnostics>();
         var serialized = JsonSerializer.Serialize(diagnostic);
 
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
         Assert.NotNull(diagnostic);
         Assert.Contains("No prompts", diagnostic.RedactionNotice, StringComparison.Ordinal);
         Assert.DoesNotContain("synthetic-model", serialized, StringComparison.Ordinal);
@@ -443,7 +450,7 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
     {
         await using var factory = Factory();
         using var client = factory.CreateClient();
-        var session = await client.GetFromJsonAsync<JsonElement>("/api/v1/setup/session");
+        var session = await UnlockAsync(factory, client);
         using var denied = await client.PostAsync("/api/v1/setup/verify", null);
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/setup/verify");
         request.Headers.Add("X-Ahova-Setup-Nonce", session.GetProperty("nonce").GetString());
@@ -463,7 +470,7 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
     {
         await using var factory = Factory();
         using var client = factory.CreateClient();
-        var session = await client.GetFromJsonAsync<JsonElement>("/api/v1/setup/session");
+        var session = await UnlockAsync(factory, client);
         using var denied = await client.PostAsJsonAsync("/api/v1/setup/ai/discover", new
         {
             provider = "ollama",
@@ -476,6 +483,26 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+    }
+
+    private static async Task<JsonElement> UnlockAsync(
+        WebApplicationFactory<Program> factory, HttpClient client)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/setup/session");
+        request.Headers.Add(SetupAccessToken.HeaderName,
+            factory.Services.GetRequiredService<SetupAccessToken>().Value);
+        using var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        var session = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return session;
+    }
+
+    private static async Task<HttpResponseMessage> GetWithNonceAsync(HttpClient client,
+        string path, JsonElement session)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("X-Ahova-Setup-Nonce", session.GetProperty("nonce").GetString());
+        return await client.SendAsync(request);
     }
 
     public Task InitializeAsync() => Task.CompletedTask;

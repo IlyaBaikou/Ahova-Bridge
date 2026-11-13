@@ -7,6 +7,19 @@ using Ahova.Bridge.Capabilities.Storage;
 
 namespace Ahova.Bridge.Runtime;
 
+/// <summary>How much outbound work a status request may cause.</summary>
+public enum HealthProbe
+{
+    /// <summary>An authenticated operator or the worker: check every enabled capability now.</summary>
+    Fresh,
+
+    /// <summary>
+    /// An unauthenticated caller (health endpoint). Local, credential-free checks are rate
+    /// bounded; WebDAV/S3 is never contacted and reports the last observation.
+    /// </summary>
+    CachedOnly,
+}
+
 public sealed class BridgeRuntimeState(
     IInstallationCredentialStore credentialStore,
     BridgeRuntimeConfiguration configuration,
@@ -59,14 +72,36 @@ public sealed class BridgeRuntimeState(
         Volatile.Write(ref controlPlaneConnected, 1);
     }
 
-    public async Task<BridgeRuntimeStatus> SnapshotAsync(CancellationToken cancellationToken)
+    private static readonly TimeSpan LocalProbeInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan RemoteObservationLifetime = TimeSpan.FromMinutes(5);
+    private Observation? aiObservation;
+    private Observation? storageObservation;
+
+    public Task<BridgeRuntimeStatus> SnapshotAsync(CancellationToken cancellationToken) =>
+        SnapshotAsync(HealthProbe.Fresh, cancellationToken);
+
+    public async Task<BridgeRuntimeStatus> SnapshotAsync(HealthProbe probe,
+        CancellationToken cancellationToken)
     {
         var credential = await credentialStore.ReadAsync(cancellationToken);
         var settings = configuration.Snapshot();
-        var aiHealth = !settings.AiEnabled ? "disabled"
-            : await aiClient.IsHealthyAsync(cancellationToken) ? "healthy" : "unavailable";
-        var storageHealth = !settings.StorageEnabled ? "disabled"
-            : await storageClient.IsHealthyAsync(cancellationToken) ? "healthy" : "unavailable";
+        var now = DateTimeOffset.UtcNow;
+        string aiHealth;
+        if (!settings.AiEnabled) aiHealth = "disabled";
+        else if (probe == HealthProbe.CachedOnly
+            && Current(ref aiObservation, settings, now, LocalProbeInterval) is { } ai)
+            aiHealth = ai.Health;
+        else
+            aiHealth = Remember(ref aiObservation, settings,
+                await aiClient.IsHealthyAsync(cancellationToken));
+        string storageHealth;
+        if (!settings.StorageEnabled) storageHealth = "disabled";
+        else if (probe == HealthProbe.CachedOnly && settings.StorageProvider != "mounted")
+            storageHealth = Current(ref storageObservation, settings, now,
+                RemoteObservationLifetime)?.Health ?? "unavailable";
+        else
+            storageHealth = Remember(ref storageObservation, settings,
+                await storageClient.IsHealthyAsync(cancellationToken));
         var lastContact = Interlocked.Read(ref lastControlPlaneContactUnixMilliseconds);
         return new BridgeRuntimeStatus(
             credential is not null,
@@ -80,4 +115,22 @@ public sealed class BridgeRuntimeState(
             lastContact == 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(lastContact),
             Volatile.Read(ref controlPlaneConnected) == 1);
     }
+
+    // Observations are bound to the settings instance that produced them, so a configuration
+    // change can never be answered with the health of the previous endpoint.
+    private static Observation? Current(ref Observation? slot, BridgeEditableSettings settings,
+        DateTimeOffset now, TimeSpan lifetime) =>
+        Volatile.Read(ref slot) is { } value && ReferenceEquals(value.Settings, settings)
+            && now - value.ObservedAt <= lifetime ? value : null;
+
+    private static string Remember(ref Observation? slot, BridgeEditableSettings settings,
+        bool healthy)
+    {
+        var health = healthy ? "healthy" : "unavailable";
+        Volatile.Write(ref slot, new Observation(settings, health, DateTimeOffset.UtcNow));
+        return health;
+    }
+
+    private sealed record Observation(BridgeEditableSettings Settings, string Health,
+        DateTimeOffset ObservedAt);
 }
