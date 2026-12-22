@@ -45,7 +45,7 @@ mutable `latest` image after a verified install or update.
 ./ahova-bridge backup
 ```
 
-The helper briefly stops Bridge and creates a protected archive. It contains the installation credential
+The helper briefly stops Bridge and creates an archive only you can read. It is not encrypted and contains the installation credential
 and job receipts, so store it encrypted with access restricted to the family operator.
 
 This archive does not back up mounted, WebDAV, or S3 originals. Back those up with the provider's native
@@ -72,6 +72,9 @@ revoked, discard the restored credential and pair a new installation.
 
 On Windows use `.\ahova-bridge.ps1 storage "D:\New\Family\Folder"`. Return to the wizard and select
 **Save and test** before switching the active destination in Ahova.
+
+Choosing a different folder also renews the folder identity Bridge remembers. Without the helper a
+changed path is refused as `storage-mount-changed`, exactly as if a disk had disappeared.
 
 ## Unpair or uninstall
 

@@ -126,6 +126,31 @@ set_env() {
   mv "$temporary_env" .env
 }
 
+# Prints the folder that .env currently mounts, as an absolute path when it exists.
+current_storage_path() {
+  recorded_path=$(sed -n 's/^BRIDGE_STORAGE_HOST_PATH=//p' .env 2>/dev/null | tail -n 1)
+  case "$recorded_path" in
+    \'*\') recorded_path=$(printf '%s' "$recorded_path" | sed "s/^'//; s/'\$//; s/\\\\'/'/g") ;;
+    \"*\") recorded_path=$(printf '%s' "$recorded_path" | sed 's/^"//; s/"$//') ;;
+  esac
+  recorded_path="${recorded_path:-./family-files}"
+  (CDPATH= cd -- "$recorded_path" 2>/dev/null && pwd -P) || printf '%s' "$recorded_path"
+}
+
+# The container runs as its own unprivileged user (uid 10001). On Linux a folder that belongs
+# to you is not writable for it, and Bridge would only report "storage needs attention".
+report_storage_access() {
+  if docker compose run --rm --no-deps -T --entrypoint sh bridge \
+    -c 'test -r /data/family-files && test -w /data/family-files' </dev/null >/dev/null 2>&1; then
+    return 0
+  fi
+  printf '%s\n' "! Bridge cannot write to $1" \
+    "  The container uses its own user with id 10001. Give it this folder with:" \
+    "    sudo chown 10001 \"$1\"" \
+    "  For a network share, allow that user id to write in the share or mount settings." \
+    "  A folder that must stay read-only needs Read only in the setup page."
+}
+
 command_name="${1:-}"
 case "$command_name" in
   open)
@@ -176,6 +201,7 @@ case "$command_name" in
     }
     mkdir -p "$storage_path"
     storage_path=$(CDPATH= cd -- "$storage_path" && pwd -P)
+    previous_path=$(current_storage_path)
     temporary_env=$(mktemp "${script_directory}/.env.XXXXXX")
     trap 'rm -f "$temporary_env"' EXIT
     trap 'exit 130' INT TERM
@@ -190,8 +216,17 @@ case "$command_name" in
     chmod 600 "$temporary_env"
     mv "$temporary_env" .env
     trap - EXIT INT TERM
+    # Bridge remembers the identity of the folder it was given and refuses a different one,
+    # so a missing disk is never mistaken for an empty archive. Choosing another folder here
+    # is the one case where that memory must be renewed.
+    if [ "$previous_path" != "$storage_path" ]; then
+      docker compose stop bridge
+      docker compose run --rm --no-deps -T --entrypoint sh bridge \
+        -c 'rm -f "${Bridge__StateDirectory:-/var/lib/ahova-bridge}"/storage-mount-*.id' </dev/null
+    fi
     docker compose up -d --force-recreate bridge
     printf '%s\n' "Family storage folder: ${storage_path}"
+    report_storage_access "$storage_path"
     printf '%s\n' "Bridge restarted. Open the setup page and select Save and test."
     ;;
   status) docker compose ps bridge ;;
@@ -256,7 +291,7 @@ case "$command_name" in
     set_env AHOVA_BRIDGE_VERSION "$version"
     set_env AHOVA_BRIDGE_IMAGE "$image"
     printf '%s\n' "Pinned container image ${image}"
-    if ! docker compose pull || ! docker compose up -d; then
+    if ! docker compose pull || ! docker compose up -d --wait --wait-timeout 120; then
       [ ! -f "${download_directory}/previous.env" ] || cp -p "${download_directory}/previous.env" .env
       [ ! -f "${download_directory}/previous.compose.yaml" ] \
         || cp -p "${download_directory}/previous.compose.yaml" compose.yaml
@@ -282,13 +317,20 @@ case "$command_name" in
     docker compose stop bridge
     trap 'docker compose start bridge >/dev/null 2>&1 || true' EXIT
     trap 'exit 130' INT TERM
-    docker compose run --rm --no-deps -v "${backup_directory}:/backup" \
-      --entrypoint sh bridge -c "tar -czf /backup/${backup_name} -C /var/lib/ahova-bridge ."
+    # The archive is streamed out and written by you: the container's own user may not write
+    # into this folder.
+    backup_partial="${backup_directory}/.${backup_name}.partial"
+    if ! (umask 077; docker compose run --rm --no-deps -T --entrypoint tar bridge \
+      -czf - -C /var/lib/ahova-bridge . </dev/null > "$backup_partial") \
+      || ! tar -tzf "$backup_partial" >/dev/null 2>&1; then
+      rm -f "$backup_partial"
+      fail "The backup could not be created. Bridge keeps running and nothing was changed."
+    fi
+    mv "$backup_partial" "${backup_directory}/${backup_name}"
     docker compose start bridge
     trap - EXIT INT TERM
-    chmod 600 "${backup_directory}/${backup_name}" 2>/dev/null || true
     printf '%s\n' "Created ${backup_directory}/${backup_name}"
-    printf '%s\n' "This encrypted-by-you archive contains the installation credential. Store it privately."
+    printf '%s\n' "This archive is not encrypted and contains the installation credential. Store it privately."
     ;;
   uninstall)
     if [ "${2:-}" = "--purge-local-state" ]; then

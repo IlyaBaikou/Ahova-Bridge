@@ -4,7 +4,8 @@ COPY Directory.Build.props Directory.Packages.props Ahova.Bridge.slnx ./
 COPY src/Ahova.Bridge/Ahova.Bridge.csproj src/Ahova.Bridge/
 RUN dotnet restore src/Ahova.Bridge/Ahova.Bridge.csproj
 COPY src/Ahova.Bridge src/Ahova.Bridge
-RUN dotnet publish src/Ahova.Bridge/Ahova.Bridge.csproj -c Release --no-restore -o /app /p:UseAppHost=false
+ARG BRIDGE_VERSION=0.0.0-dev
+RUN dotnet publish src/Ahova.Bridge/Ahova.Bridge.csproj -c Release --no-restore -o /app /p:UseAppHost=false "/p:Version=${BRIDGE_VERSION}"
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine
 LABEL org.opencontainers.image.source="https://github.com/IlyaBaikou/Ahova-Bridge" \

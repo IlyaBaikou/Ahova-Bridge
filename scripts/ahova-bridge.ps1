@@ -77,9 +77,17 @@ function Get-AhovaBridgeImage([string]$Version, [string]$Directory) {
 }
 
 function Set-AhovaBridgeEnv([string]$Path, [string]$Key, [string]$Value) {
-    $lines = if (Test-Path $Path) { @(Get-Content $Path | Where-Object { $_ -notmatch "^$([regex]::Escape($Key))=" }) } else { @() }
+    $lines = if (Test-Path $Path) { @(Get-Content $Path -Encoding UTF8 | Where-Object { $_ -notmatch "^$([regex]::Escape($Key))=" }) } else { @() }
     [System.IO.File]::WriteAllLines($Path, [string[]](@($lines) + "$Key=$Value"),
         [System.Text.UTF8Encoding]::new($false))
+}
+
+# Forward slashes work in Docker Desktop and leave nothing to escape; a trailing separator
+# would escape the closing quote. The root of a disk keeps its own.
+function ConvertTo-AhovaBridgeMountPath([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path).Replace("\", "/")
+    if ($full.Length -gt 3) { $full = $full.TrimEnd("/") }
+    return $full
 }
 
 Push-Location $scriptDirectory
@@ -103,14 +111,26 @@ try {
         }
         "storage" {
             if (-not $Option) { throw "Usage: .\ahova-bridge.ps1 storage D:\Family\Ahova" }
-            $storagePath = [System.IO.Path]::GetFullPath($Option)
+            $storagePath = ConvertTo-AhovaBridgeMountPath $Option
             New-Item -ItemType Directory -Force -Path $storagePath | Out-Null
             $envPath = Join-Path $scriptDirectory ".env"
-            $lines = if (Test-Path $envPath) { Get-Content $envPath | Where-Object { $_ -notmatch '^BRIDGE_STORAGE_HOST_PATH=' } } else { @() }
+            $current = if (Test-Path $envPath) { @(Get-Content $envPath -Encoding UTF8) } else { @() }
+            $previousPath = "$($current | Where-Object { $_ -match '^BRIDGE_STORAGE_HOST_PATH=' } | Select-Object -Last 1)" -replace '^BRIDGE_STORAGE_HOST_PATH=', ''
+            $previousPath = $previousPath.Trim("'", '"').Replace("\'", "'")
+            if (-not $previousPath) { $previousPath = "./family-files" }
+            if (-not [System.IO.Path]::IsPathRooted($previousPath)) { $previousPath = Join-Path $scriptDirectory $previousPath }
+            $lines = $current | Where-Object { $_ -notmatch '^BRIDGE_STORAGE_HOST_PATH=' }
             $escapedPath = $storagePath.Replace("'", "\'")
             $updatedLines = @($lines) + "BRIDGE_STORAGE_HOST_PATH='$escapedPath'"
             [System.IO.File]::WriteAllLines($envPath, $updatedLines,
                 [System.Text.UTF8Encoding]::new($false))
+            # Bridge remembers the identity of the folder it was given and refuses a different
+            # one, so a missing disk is never mistaken for an empty archive. Choosing another
+            # folder here is the one case where that memory must be renewed.
+            if ((ConvertTo-AhovaBridgeMountPath $previousPath) -ne $storagePath) {
+                Invoke-AhovaBridgeDocker compose stop bridge
+                Invoke-AhovaBridgeDocker compose run --rm --no-deps -T --entrypoint sh bridge -c 'rm -f ${Bridge__StateDirectory:-/var/lib/ahova-bridge}/storage-mount-*.id'
+            }
             Invoke-AhovaBridgeDocker compose up -d --force-recreate bridge
             Write-Host "Family storage folder: $storagePath"
             Write-Host "Bridge restarted. Open the setup page and select Save and test."
@@ -174,7 +194,7 @@ try {
                 Write-Host "Pinned container image $image"
                 try {
                     Invoke-AhovaBridgeDocker compose pull
-                    Invoke-AhovaBridgeDocker compose up -d
+                    Invoke-AhovaBridgeDocker compose up -d --wait --wait-timeout 120
                 } catch {
                     if (Test-Path $previousEnv) { Copy-Item $previousEnv $envPath -Force }
                     if (Test-Path $previousCompose) { Copy-Item $previousCompose $composePath -Force }
@@ -192,6 +212,7 @@ try {
         }
         "backup" {
             $backupDirectory = if ($Option) { $Option } else { Join-Path $scriptDirectory "backups" }
+            $backupDirectory = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($scriptDirectory, $backupDirectory))
             New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
             $backupName = "ahova-bridge-state-$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')).tgz"
             Invoke-AhovaBridgeDocker compose stop bridge

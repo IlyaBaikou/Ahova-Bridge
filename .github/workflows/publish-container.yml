@@ -39,6 +39,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BRIDGE_VERSION=${{ steps.meta.outputs.version }}
           provenance: mode=max
           sbom: true
       - uses: actions/attest-build-provenance@v2
@@ -65,8 +67,12 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME"
-          "dist/ahova-bridge-${GITHUB_REF_NAME}.tar.gz"
-          "dist/ahova-bridge-${GITHUB_REF_NAME}.sha256"
-          --verify-tag --generate-notes
+        run: |
+          # Installers and `ahova-bridge update` follow the latest release that is not a
+          # prerelease, so a preview tag such as v0.3.0-rc.1 must be marked as one.
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/ahova-bridge-${GITHUB_REF_NAME}.tar.gz" \
+            "dist/ahova-bridge-${GITHUB_REF_NAME}.sha256" \
+            --verify-tag --generate-notes $prerelease

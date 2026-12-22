@@ -57,7 +57,7 @@ function Get-AhovaBridgeImage([string]$Version, [string]$Directory) {
 }
 
 function Set-AhovaBridgeEnv([string]$Path, [string]$Key, [string]$Value) {
-    $lines = if (Test-Path $Path) { @(Get-Content $Path | Where-Object { $_ -notmatch "^$([regex]::Escape($Key))=" }) } else { @() }
+    $lines = if (Test-Path $Path) { @(Get-Content $Path -Encoding UTF8 | Where-Object { $_ -notmatch "^$([regex]::Escape($Key))=" }) } else { @() }
     [System.IO.File]::WriteAllLines($Path, [string[]](@($lines) + "$Key=$Value"),
         [System.Text.UTF8Encoding]::new($false))
 }
@@ -164,6 +164,11 @@ try {
 Write-Host "Ahova Bridge is running. Its setup page is $setupUrl"
 Write-Host "Run .\ahova-bridge.ps1 open to open it unlocked on this computer,"
 Write-Host "and .\ahova-bridge.ps1 token to print the setup token (keep it private)."
+# Windows runs no local scripts by default. The policy itself is left alone.
+if ((Get-ExecutionPolicy) -in @("Restricted", "AllSigned")) {
+    Write-Host "If Windows refuses to run the helper, start it like this:"
+    Write-Host "powershell -ExecutionPolicy Bypass -File .\ahova-bridge.ps1 open"
+}
 if ($env:AHOVA_BRIDGE_SKIP_OPEN -ne "true") {
     if ($setupToken -match '^[A-Za-z0-9-]+$') { Start-Process "$setupUrl/#setup-token=$setupToken" }
     else { Start-Process $setupUrl }

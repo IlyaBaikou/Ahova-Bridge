@@ -37,7 +37,11 @@ public sealed class BridgeRuntimeState(
         {
             var settings = configuration.Snapshot();
             var capabilities = new List<string>();
-            if (settings.AiEnabled) capabilities.Add("ai.openai-compatible");
+            if (settings.AiEnabled)
+            {
+                capabilities.Add("ai.openai-compatible");
+                capabilities.Add(BridgeCapabilities.FamilyModel);
+            }
             if (settings.StorageEnabled)
             {
                 capabilities.Add("storage.stat");
@@ -52,8 +56,9 @@ public sealed class BridgeRuntimeState(
         }
     }
 
-    public string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString()
-        ?? "0.0.0";
+    public string Version { get; } = Assembly.GetExecutingAssembly()
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        .Split('+')[0] ?? "0.0.0";
 
     public void ReportFailure(string safeCode) =>
         Volatile.Write(ref lastSafeFailure, safeCode);
@@ -64,6 +69,17 @@ public sealed class BridgeRuntimeState(
     {
         Volatile.Write(ref controlPlaneConnected, 0);
         ReportFailure("control-plane-unavailable");
+    }
+
+    /// <summary>
+    /// The installation was paired or unpaired: what was observed for the previous one says
+    /// nothing about it.
+    /// </summary>
+    public void ForgetControlPlane()
+    {
+        Interlocked.Exchange(ref lastControlPlaneContactUnixMilliseconds, 0);
+        Volatile.Write(ref controlPlaneConnected, 0);
+        ReportHealthy();
     }
 
     public void ReportControlPlaneContact(DateTimeOffset contactedAt)

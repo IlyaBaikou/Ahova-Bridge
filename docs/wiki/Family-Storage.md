@@ -42,6 +42,11 @@ On Windows:
 The helper validates or creates the folder, updates the private local setting, and recreates Bridge. It
 does not copy, move, or delete existing family files.
 
+On Linux the container works as its own unprivileged user with id `10001`, not as you. The
+helper checks that this user can write to the folder and otherwise prints the command that gives the
+folder to it, `sudo chown 10001 "<folder>"`. For an NFS or SMB share, allow that user id in the export
+or mount options (for example `uid=10001` for CIFS). Docker Desktop on macOS and Windows needs nothing.
+
 Then open the wizard, enable family storage, choose **Folder on this machine or NAS**, and select
 **Save and test**. A writable destination receives `.ahova-bridge-mount-id`.
 
@@ -73,6 +78,7 @@ one to a different server. The wizard never returns it.
    - signing region, often `us-east-1` for local MinIO.
 5. Select **Save and test**.
 
+The key needs to read, write and delete objects under the prefix; access to the bucket itself is optional.
 Bridge uses SigV4 path-style requests for self-hosted endpoints. Never place bucket credentials in logs,
 screenshots, diagnostics, or support messages.
 

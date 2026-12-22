@@ -36,23 +36,33 @@ Do not edit Compose or `.env` by hand for the normal path. From the installation
 ```
 
 On Windows use `.\ahova-bridge.ps1 storage "D:\Family\Ahova"`. The helper recreates only the Bridge
-container; it does not copy, move, or delete existing family originals. Return to the local wizard and
+container; it does not copy, move, or delete existing family originals.
+
+Choosing a different folder also renews the folder identity Bridge remembers. Without the helper a
+changed path is refused as `storage-mount-changed`, exactly as if a disk had disappeared.
+
+On Linux the container works as its own unprivileged user with id `10001`, not as you. The
+helper checks that this user can write to the folder and otherwise prints the command that gives the
+folder to it, `sudo chown 10001 "<folder>"`. For an NFS or SMB share, allow that user id in the export
+or mount options (for example `uid=10001` for CIFS). Docker Desktop on macOS and Windows needs nothing.
+
+Return to the local wizard and
 select **Save and test** before switching the active destination in Ahova.
 
 ## Backup
 
 Back up the family storage mount, WebDAV service, or S3 bucket with the storage platform's snapshot or
 versioning facility. Separately
-back up the small Docker state volume while Bridge is stopped:
+back up the small Docker state volume with the helper:
 
 ```bash
-docker compose stop bridge
-docker run --rm -v ahova-bridge_bridge-state:/state:ro -v "$PWD":/backup alpine \
-  tar -czf /backup/ahova-bridge-state.tgz -C /state .
-docker compose start bridge
+./ahova-bridge backup
 ```
 
-The archive contains a credential. Store it encrypted with access restricted to the family operator.
+The helper stops Bridge for a moment, writes `backups/ahova-bridge-state-<time>.tgz` readable only by
+you, and starts Bridge again. Name another folder as the second argument if you need one.
+
+The archive is not encrypted and contains a credential. Store it encrypted with access restricted to the family operator.
 Do not attach it to support requests.
 
 ## Restore
@@ -67,18 +77,20 @@ installation. Do not restore an old credential over a newer active installation.
 ## Common incidents
 
 - `control-plane-unavailable`: verify outbound HTTPS, system time, DNS, and the configured Ahova URL.
-- AI unavailable: verify the local endpoint from the Docker host and confirm the exact model is in the
-  allowlist. Bridge never falls back to paid managed AI.
+- AI unavailable: verify the local endpoint from the Docker host and confirm the chosen model is still
+  installed. Bridge answers with the model you chose, whatever name a job carries, and never falls back
+  to paid managed AI. `local-ai-output-truncated` means the model needed more room for its answer than a
+  job allows: choose a model that answers more briefly.
 - Storage unavailable: for mounted storage, verify the host mount and identity marker before restarting.
   Never recreate the marker manually to force a mount healthy. For WebDAV or S3, verify TLS, system time,
   the dedicated credential, bucket/folder permission, endpoint health, and capacity without copying a
   production secret into diagnostics.
 - Pending receipt count grows: keep the state volume, restore control-plane access, and allow Bridge to
-  replay completion safely. Ahova hands an unanswered job out again after about thirty seconds, and
+  replay completion safely. Only a finished local model answer has a receipt. Ahova hands an unanswered job out again after about thirty seconds, and
   Bridge answers it from the receipt without repeating the work. Receipts older than the configured
   retention period are removed because the corresponding bounded lease is no longer executable.
-  Receipts never contain file bytes: reads are not recorded at all, and a receipt that holds local model
-  output is erased ten minutes after it was written, at the next five-minute sweep (so within about
+  File jobs have none: a repeated write finds its own identical file and a repeated delete finds nothing,
+  so both are simply done again. A receipt that holds local model output is erased ten minutes after it was written, at the next five-minute sweep (so within about
   fifteen minutes).
 - Disk full: stop Bridge, free capacity outside the mounted family content, verify the mount, then start
   again. Do not delete credential or receipt files selectively.

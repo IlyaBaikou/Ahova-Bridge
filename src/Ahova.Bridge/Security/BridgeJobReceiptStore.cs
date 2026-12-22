@@ -54,9 +54,9 @@ internal sealed class BridgeJobReceiptStore : IBridgeJobReceiptStore
     public async Task SaveAsync(BridgeJobEnvelope job, BridgeJobProcessingResult result,
         CancellationToken cancellationToken)
     {
-        // Reading and inspecting a file can safely run again, so their results, which
-        // may be a whole family file, are never written to the state directory.
-        if (!RequiresReceipt(job.Capability)) return;
+        // Only a finished model answer is worth keeping. A stored failure would answer the
+        // retry that was meant to try again.
+        if (!RequiresReceipt(job.Capability) || result.Outcome != "completed") return;
         Directory.CreateDirectory(root);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(root,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -110,13 +110,15 @@ internal sealed class BridgeJobReceiptStore : IBridgeJobReceiptStore
         return removed;
     }
 
+    // Every storage job can safely run again: a write that already happened finds its own
+    // identical file, and a delete finds nothing. Answering from a receipt instead would
+    // report a file as stored after the family folder or provider was changed.
     internal static bool RequiresReceipt(string? capability) =>
-        capability is not ("storage.read" or "storage.stat");
+        capability?.StartsWith("storage.", StringComparison.Ordinal) != true;
 
-    // Write and delete receipts hold only a path, a size and a checksum and stay for
-    // the configured retention so a repeated job cannot repeat the change. Anything
-    // else is content. Receipts written by earlier versions name no capability and
-    // are recognized by their shape.
+    // Write and delete receipts left by earlier versions hold only a path, a size and a
+    // checksum and are never read again; they go after the configured retention. Anything
+    // else is content. The oldest receipts name no capability and are recognized by shape.
     private static async Task<bool> CarriesContentAsync(string path,
         CancellationToken cancellationToken)
     {

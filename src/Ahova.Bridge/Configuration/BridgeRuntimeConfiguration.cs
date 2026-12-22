@@ -35,13 +35,18 @@ public sealed class BridgeRuntimeConfiguration : IDisposable
     };
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly string settingsPath;
+    // BRIDGE_STORAGE_READ_ONLY is the operator's restriction on this computer. Settings saved
+    // in the wizard may add the restriction but never lift it.
+    private readonly bool readOnlyRequired;
     private BridgeEditableSettings current;
 
     public BridgeRuntimeConfiguration(IOptions<BridgeOptions> options)
     {
         var defaults = options.Value;
         settingsPath = Path.Combine(Path.GetFullPath(defaults.StateDirectory), "settings.json");
-        current = Load(settingsPath) ?? FromOptions(defaults);
+        readOnlyRequired = defaults.Storage.ReadOnly;
+        var loaded = Load(settingsPath) ?? FromOptions(defaults);
+        current = loaded with { StorageReadOnly = loaded.StorageReadOnly || readOnlyRequired };
         var errors = Validate(current);
         if (errors.Count > 0)
             throw new InvalidDataException(string.Join(Environment.NewLine, errors));
@@ -99,7 +104,7 @@ public sealed class BridgeRuntimeConfiguration : IDisposable
             accessKey,
             secretKey,
             string.IsNullOrWhiteSpace(request.StorageRegion) ? "us-east-1" : request.StorageRegion.Trim(),
-            request.StorageReadOnly,
+            request.StorageReadOnly || readOnlyRequired,
             request.StorageMaximumFileBytes,
             request.ReceiptRetentionDays);
         var errors = Validate(candidate);

@@ -42,6 +42,9 @@ cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env sh
 printf '%s\n' "$*" >> "$AHOVA_TEST_DOCKER_LOG"
 case "$*" in
+  *"--entrypoint tar bridge"*) [ "${AHOVA_TEST_FAIL_BACKUP:-}" != "true" ] || exit 1
+    tar -czf - -C "$(dirname -- "$0")" docker ;;
+  *"test -w /data/family-files"*) [ "${AHOVA_TEST_UNWRITABLE:-}" != "true" ] || exit 1 ;;
   *"exec -T bridge"*) printf 'TEST-AAAA-BBBB-CCCC-DDDD-EEEE\n' ;;
   *"compose pull"*) [ "${AHOVA_TEST_FAIL_PULL:-}" != "true" ] || exit 1 ;;
   *"compose logs"*) printf 'bridge  | info: The setup page is locked.\n' ;;
@@ -220,5 +223,31 @@ fi
 printf '%s' "$output" | grep -q "did not become healthy" || die "installer failure was not explained"
 printf '%s' "$output" | grep -q "TEST-AAAA" && die "installer failure output contains the setup token"
 pass "installer failure output has no setup token"
+
+# 15. storage renews the remembered folder identity only when the folder really changes, and
+#     says exactly what to do when the container's own user may not write there.
+: > "$work/docker.log"
+output=$( (export AHOVA_TEST_UNWRITABLE=true; run_helper "$work/a" storage "$work/family's files") )
+grep -q "storage-mount-" "$work/docker.log" || die "a new folder kept the old folder's identity"
+printf '%s' "$output" | grep -q "sudo chown 10001 \".*/family's files\"" \
+  || die "an unwritable folder was not explained"
+: > "$work/docker.log"
+output=$(run_helper "$work/a" storage "$work/family's files")
+grep -q "storage-mount-" "$work/docker.log" && die "choosing the same folder erased its identity"
+printf '%s' "$output" | grep -q "chown" && die "a writable folder was reported as a problem"
+[ "$(grep -c '^BRIDGE_STORAGE_HOST_PATH=' "$work/a/.env")" = "1" ] || die "storage path was duplicated"
+pass "storage renews the folder identity only for a different folder"
+
+# 16. backup writes a private archive as the person who runs it, and leaves nothing on failure.
+run_helper "$work/a" backup "$work/backups" >/dev/null
+archive=$(ls "$work/backups"/ahova-bridge-state-*.tgz)
+tar -tzf "$archive" >/dev/null || die "backup is not a readable archive"
+case "$(ls -l "$archive")" in -rw-------*) ;; *) die "backup is readable by others" ;; esac
+if (export AHOVA_TEST_FAIL_BACKUP=true; run_helper "$work/a" backup "$work/failed") >/dev/null 2>&1; then
+  die "a failed backup was reported as created"
+fi
+[ -z "$(ls -A "$work/failed")" ] || die "a failed backup left a file behind"
+tail -n 1 "$work/docker.log" | grep -q "compose start bridge" || die "Bridge was not started again"
+pass "backup is written by the operator and fails cleanly"
 
 printf '%s\n' "Installer checks passed."

@@ -36,7 +36,8 @@ unauthenticated model server publicly.
 ## LM Studio
 
 1. Install [LM Studio](https://lmstudio.ai/).
-2. Download and load a model.
+2. Download a model and load it with a context length of at least 16,384 tokens; a shorter one loses the
+   beginning of the request.
 3. Start the local OpenAI-compatible server.
 4. Enable private AI in Bridge and select **Find local AI**.
 5. Choose the loaded model and select **Save and test**.

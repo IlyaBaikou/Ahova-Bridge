@@ -4,6 +4,10 @@ Ahova Bridge can process supported Ahova requests with a model that runs on a tr
 server. Local processing uses zero Smart Actions. Ahova still applies the same authorization, grounded
 context, structured-output validation, and action confirmation rules as managed processing.
 
+With this release and an up-to-date Ahova, the family's supported questions go to your model whenever
+Bridge is connected with private AI enabled. Your model answers them all, also when Ahova suggests
+another name: the model you chose in the wizard is the only one Bridge uses.
+
 Bridge is not a general chat proxy. It receives bounded Ahova jobs, returns structured proposals, and
 makes only outbound connections to the Ahova control plane.
 
@@ -44,14 +48,21 @@ On Linux, a host service bound only to `127.0.0.1` may not be reachable from Doc
 listen on the Docker host interface, keep port 11434 protected by the host firewall, and never expose an
 unauthenticated Ollama endpoint to the public internet.
 
+Bridge asks Ollama for a context that fits each request, from 8,192 up to 32,768 tokens, because
+Ollama's own default is shorter than Ahova's instructions. The larger context takes more memory than a
+plain chat with the same model. Reasoning is switched off for models that support it, so that the answer
+fits the time and length limits.
+
 ## LM Studio
 
 1. Install [LM Studio](https://lmstudio.ai/), download a model, and load it.
 2. Start its local OpenAI-compatible server.
 3. Allow connections from the Docker host only; do not publish the server on the internet.
-4. In the Bridge wizard enable **Use my private AI**, select **Find local AI**, and choose the loaded
+4. Load the model with a **context length of at least 16,384 tokens**. LM Studio decides this when it
+   loads a model, so Bridge cannot ask for it, and a shorter context loses the beginning of the request.
+5. In the Bridge wizard enable **Use my private AI**, select **Find local AI**, and choose the loaded
    model from the list.
-5. Choose **Save and test** and wait for the AI readiness card.
+6. Choose **Save and test** and wait for the AI readiness card.
 
 Bridge currently expects the local OpenAI-compatible endpoint to be reachable without an API key from
 the container. Keep it on a trusted host/network. A remote authenticated inference service needs an
@@ -61,7 +72,8 @@ explicitly supported credential boundary rather than putting its key into an unr
 
 Use a recent instruction-tuned model with reliable multilingual understanding and structured JSON
 output. The simple wizard selects one exact discovered identifier. **Advanced** can maintain a
-comma-separated allowlist when a household deliberately runs several compatible models.
+comma-separated allowlist when a household deliberately runs several compatible models; the first one
+answers unless Ahova names another from the list.
 
 Model files, model choice, and compute stay on the Bridge host. Safe diagnostics deliberately omit model
 names and endpoints, so record the chosen model in your own private operations notes if needed.
@@ -83,7 +95,8 @@ fallback.
 - **AI needs attention:** check that the model server is running and reachable from Docker.
 - **Connection refused:** replace `localhost` with `host.docker.internal`; on Linux, review the server's
   bind address and firewall.
-- **Model not allowed:** run **Find local AI** again and reselect the exact model.
+- **Model not allowed:** no model is chosen. Run **Find local AI** again and select one.
+- **Answer cut off:** the model used up the length of an answer. Try one that answers more briefly.
 - **Invalid structured result:** try a stronger instruction-tuned model with better JSON/schema support.
 - **Slow or timed out:** choose a smaller model, verify available RAM/VRAM, and check host load.
 

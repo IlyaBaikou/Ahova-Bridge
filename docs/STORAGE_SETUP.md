@@ -36,6 +36,9 @@ by the host operating system.
    The helper validates or creates the folder, updates the private local setting, and safely recreates
    Bridge. On Docker Desktop, ensure the chosen folder is shared with Docker if prompted.
 
+   On Linux the container works as its own user with id `10001`. If that user may not write to the
+   folder, the helper prints the command to fix it: `sudo chown 10001 "<folder>"`.
+
 3. Open [http://127.0.0.1:7433](http://127.0.0.1:7433), enable **Use my family storage**, and choose
    **Mounted folder / NAS**.
 4. Choose **Save and test**. A writable destination receives `.ahova-bridge-mount-id`.
@@ -45,7 +48,8 @@ disappears and the host path unexpectedly points at a different disk. Mount the 
 instead of recreating the marker manually.
 
 Set `BRIDGE_STORAGE_READ_ONLY=true` only for an existing archive that Ahova should read without adding or
-removing originals. Read-only storage cannot be selected as a writable destination for new files.
+removing originals. The setting in `.env` always wins over the wizard, and Bridge writes nothing to such a
+folder, not even its identity marker. Read-only storage cannot be selected as a writable destination for new files.
 
 ## WebDAV — Nextcloud or Synology
 
@@ -84,6 +88,11 @@ This option supports MinIO, Synology-compatible object storage, AWS S3, and comp
 
 4. Choose **Save and test** and wait for the storage readiness card.
 
+The key needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the objects under the prefix.
+Permission for the bucket itself (`s3:ListBucket`) is optional: without it Bridge checks readiness inside
+the prefix. A service that also hides whether an object exists from such a key needs `s3:ListBucket`
+limited to the prefix.
+
 Bridge uses SigV4 path-style requests so self-hosted endpoints work without wildcard DNS. Leaving a key
 field empty during a later edit keeps the stored value. Never place bucket credentials in `.env`, logs,
 screenshots, diagnostics, or support messages.
@@ -120,7 +129,7 @@ state.
 
 Back up originals with the NAS, WebDAV, or S3 platform's native snapshot/versioning system. Separately
 back up the small `bridge-state` volume because it contains the installation credential and crash-safe
-job receipts:
+local AI receipts:
 
 ```bash
 ./ahova-bridge backup

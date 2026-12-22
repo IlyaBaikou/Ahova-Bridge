@@ -93,6 +93,48 @@ public sealed class RemoteStorageClientTests
         Assert.Equal("storage-file-exists", failure.SafeCode);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task AKeyRestrictedToItsFolderIsHealthyWithoutAccessToTheBucketItself(
+        HttpStatusCode insideFolder, bool healthy)
+    {
+        var handler = new RecordingHandler(request => new HttpResponseMessage(
+            request.RequestUri!.AbsolutePath.Contains("/ahova/", StringComparison.Ordinal)
+                ? insideFolder : HttpStatusCode.Forbidden));
+        var client = new RemoteStorageClient(new HttpClient(handler));
+
+        Assert.Equal(healthy, await client.IsHealthyAsync(Settings("s3"), CancellationToken.None));
+        Assert.All(handler.Requests, request => Assert.Equal(HttpMethod.Head, request.Method));
+    }
+
+    [Theory]
+    [InlineData("webdav")]
+    [InlineData("s3")]
+    public async Task AStorageServerThatNeverAnswersDoesNotHoldTheHealthCheck(string provider)
+    {
+        var client = new RemoteStorageClient(new HttpClient(new SilentHandler())
+        {
+            Timeout = TimeSpan.FromMinutes(5),
+        });
+
+        var check = client.IsHealthyAsync(Settings(provider), CancellationToken.None);
+
+        Assert.Same(check, await Task.WhenAny(check, Task.Delay(TimeSpan.FromSeconds(30))));
+        Assert.False(await check);
+    }
+
+    private sealed class SilentHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException();
+        }
+    }
+
     private static BridgeEditableSettings Settings(string provider) => new(
         "https://api.example.test", 10, 30, false, "ollama",
         "http://127.0.0.1:11434/v1/", [], true, provider, "/data/family-files",

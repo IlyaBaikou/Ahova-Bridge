@@ -19,9 +19,13 @@ internal sealed class OpenAiCompatibleLocalAiClient(
     {
         var settings = configuration.Snapshot();
         if (!settings.AiEnabled) throw new LocalAiException("ai-disabled");
-        if (settings.AiAllowedModels.Count == 0
-            || !settings.AiAllowedModels.Contains(request.Model, StringComparer.Ordinal))
+        if (settings.AiAllowedModels.Count == 0)
             throw new LocalAiException("model-not-allowed");
+        // The family chooses the model in the wizard and Ahova does not know its name. A
+        // requested model is only a hint: anything outside the family's own list is
+        // answered with the family's first choice, never with a model it did not allow.
+        if (!settings.AiAllowedModels.Contains(request.Model, StringComparer.Ordinal))
+            request = request with { Model = settings.AiAllowedModels[0] };
         if (request.MaximumOutputTokens is < 64 or > 4096)
             throw new LocalAiException("output-limit-invalid");
         if (request.TimeoutSeconds is < 5 or > 120)
@@ -78,11 +82,12 @@ internal sealed class OpenAiCompatibleLocalAiClient(
         };
         using var document = await SendAsync(
             Endpoint(settings.AiBaseUrl, "chat/completions"), body, cancellationToken);
-        return document.RootElement.ValueKind == JsonValueKind.Object
-            && document.RootElement.TryGetProperty("choices", out var choices)
-            && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0
-            ? MessageContent(choices[0])
-            : throw new LocalAiException("local-ai-response-invalid");
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("choices", out var choices)
+            || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            throw new LocalAiException("local-ai-response-invalid");
+        RejectTruncated(choices[0], "finish_reason");
+        return MessageContent(choices[0]);
     }
 
     private async Task<string?> CompleteWithOllamaAsync(BridgeEditableSettings settings,
@@ -107,16 +112,50 @@ internal sealed class OpenAiCompatibleLocalAiClient(
                 new { role = "user", content = request.Input },
             },
             stream = false,
+            // A reasoning model would spend the bounded output and time on its reasoning
+            // and return no answer. Models without reasoning ignore this.
+            think = false,
             format = OllamaGrammarSchema(request.ResponseSchema),
             options = new
             {
                 temperature = 0,
                 num_predict = request.MaximumOutputTokens,
+                num_ctx = ContextTokens(schemaInstruction, request),
             },
         };
         using var document = await SendAsync(
             OllamaEndpoint(settings.AiBaseUrl, "api/chat"), body, cancellationToken);
+        RejectTruncated(document.RootElement, "done_reason");
         return MessageContent(document.RootElement);
+    }
+
+    // An answer that ran out of room is unfinished JSON. Its own code tells a model that needs
+    // more room from one that cannot follow the schema.
+    private static void RejectTruncated(JsonElement container, string property)
+    {
+        if (container.ValueKind == JsonValueKind.Object
+            && container.TryGetProperty(property, out var reason)
+            && reason.ValueKind == JsonValueKind.String && reason.ValueEquals("length"))
+            throw new LocalAiException("local-ai-output-truncated");
+    }
+
+    // Ollama silently cuts a prompt that does not fit its default context, which is smaller
+    // than Ahova's instruction alone. Ask for what this request needs, in steps so that
+    // the model is not reloaded for every question, and with a limit for home computers.
+    internal static int ContextTokens(string instruction, LocalAiJobRequest request)
+    {
+        const int step = 4096, maximum = 32_768;
+        var tokens = EstimateTokens(instruction) + EstimateTokens(request.Input)
+            + request.MaximumOutputTokens + 256;
+        return Math.Clamp((tokens + step - 1) / step * step, 2 * step, maximum);
+    }
+
+    // Deliberately generous: about three Latin characters, or one and a half of any other
+    // script, make one token.
+    private static int EstimateTokens(string text)
+    {
+        var ascii = text.Count(char.IsAscii);
+        return ascii / 3 + (text.Length - ascii) * 2 / 3 + 1;
     }
 
     // The model server is an untrusted dependency: it may answer with an HTML error page, a

@@ -57,3 +57,13 @@ public sealed record BridgeRuntimeStatus(
         && AiHealth is "healthy" or "disabled"
         && StorageHealth is "healthy" or "disabled";
 }
+
+public static class BridgeCapabilities
+{
+    /// <summary>
+    /// Tells Ahova that this Bridge answers with the model the family chose, whatever model
+    /// name a job carries, so the family's questions may be sent here instead of to a
+    /// managed provider.
+    /// </summary>
+    public const string FamilyModel = "ai.family-model";
+}

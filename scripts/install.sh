@@ -146,6 +146,8 @@ if [ ! -f "${download_directory}/ahova-bridge/release.env" ]; then
 fi
 image=$(release_image "$version" "$download_directory")
 
+family_files_created=false
+[ -d "$install_directory/family-files" ] || family_files_created=true
 mkdir -p "$install_directory/family-files"
 say "Installing Ahova Bridge ${version} in ${install_directory}…"
 cp "${download_directory}/ahova-bridge/compose.yaml" "${install_directory}/compose.yaml"
@@ -164,6 +166,14 @@ say "Pinned container image ${image}"
 (
   cd "$install_directory"
   if [ "${AHOVA_BRIDGE_SKIP_PULL:-false}" != "true" ]; then docker compose pull; fi
+  # The container runs as its own unprivileged user (uid 10001), which on Linux may not write
+  # to a folder that belongs to you. The empty folder created above is handed over; a folder
+  # that was already there is never changed.
+  if [ "$family_files_created" = "true" ] && [ "$(uname -s)" = "Linux" ]; then
+    docker compose run --rm --no-deps -T --user 0 --cap-add CHOWN --entrypoint chown bridge \
+      10001 /data/family-files </dev/null >/dev/null 2>&1 \
+      || say "Bridge may not be able to write to ${install_directory}/family-files yet. If you use it for family files, run: sudo chown 10001 \"${install_directory}/family-files\""
+  fi
   docker compose up -d
 )
 

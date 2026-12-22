@@ -9,6 +9,12 @@ using Ahova.Bridge.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
+// The HTTP client logs every address it calls: the family's storage server, user folder,
+// bucket and file keys. Logs are shared with support, so only its warnings are kept.
+builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+// Docker asks for the health page every half minute; without this, the lines that matter would
+// be gone from the recent log within minutes.
+builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 builder.Services.Configure<BridgeOptions>(
     builder.Configuration.GetSection(BridgeOptions.SectionName));
 builder.Services.AddSingleton<IInstallationCredentialStore, InstallationCredentialStore>();
@@ -205,16 +211,22 @@ app.MapPost("/api/v1/pair", async (PairBridgeRequest request,
         return Results.BadRequest(new { code = "pairing-code-required" });
     if (await credentialStore.ReadAsync(cancellationToken) is not null)
         return Results.Conflict(new { code = "already-paired" });
+    // The code works once. From here on a closed browser tab must not interrupt the exchange,
+    // or Ahova would keep a paired Bridge that this machine knows nothing about.
     var candidate = await credentialStore.CreateCandidateAsync(cancellationToken);
     PairInstallationResponse paired;
     try
     {
         paired = await controlPlane.PairAsync(new PairInstallationRequest(
             request.PairingCode.Trim(), candidate.InstallationId, candidate.Secret,
-            state.Version, state.Capabilities), cancellationToken);
+            state.Version, state.Capabilities), CancellationToken.None);
     }
-    catch (Exception exception) when (exception is HttpRequestException
-        or InvalidOperationException or InvalidDataException)
+    catch (HttpRequestException exception) when (exception.StatusCode
+        == System.Net.HttpStatusCode.BadRequest)
+    {
+        return Results.BadRequest(new { code = "pairing-code-invalid" });
+    }
+    catch (Exception exception) when (IsRemoteFailure(exception))
     {
         return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Ahova pairing is unavailable",
@@ -229,13 +241,14 @@ app.MapPost("/api/v1/pair", async (PairBridgeRequest request,
         PairedAt = paired.PairedAt,
         ControlPlaneBaseUrl = InstallationCredential.NormalizeControlPlane(
             configuration.Snapshot().ControlPlaneBaseUrl),
-    }, cancellationToken);
+    }, CancellationToken.None);
+    state.ForgetControlPlane();
     return Results.Ok(new PairBridgeResponse(candidate.InstallationId,
         paired.WorkspaceId, paired.WorkspaceDisplayName));
 });
 app.MapDelete("/api/v1/pair", async (HttpContext httpContext,
     SetupSession setupSession, IInstallationCredentialStore credentialStore,
-    IBridgeControlPlaneClient controlPlane,
+    IBridgeControlPlaneClient controlPlane, BridgeRuntimeState state,
     CancellationToken cancellationToken) =>
 {
     if (!setupSession.IsValid(httpContext.Request.Headers["X-Ahova-Setup-Nonce"]))
@@ -245,10 +258,14 @@ app.MapDelete("/api/v1/pair", async (HttpContext httpContext,
     {
         try
         {
-            await controlPlane.RevokeInstallationAsync(credential, cancellationToken);
+            await controlPlane.RevokeInstallationAsync(credential, CancellationToken.None);
         }
-        catch (Exception exception) when (exception is HttpRequestException
-            or InvalidOperationException or InvalidDataException)
+        catch (HttpRequestException exception) when (exception.StatusCode
+            is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.NotFound)
+        {
+            // Ahova no longer accepts this installation: the family already disconnected it.
+        }
+        catch (Exception exception) when (IsRemoteFailure(exception))
         {
             if (!httpContext.Request.Query.TryGetValue("forceLocal", out var force)
                 || !string.Equals(force.ToString(), "true", StringComparison.OrdinalIgnoreCase))
@@ -260,13 +277,20 @@ app.MapDelete("/api/v1/pair", async (HttpContext httpContext,
                     });
         }
     }
-    await credentialStore.ClearAsync(cancellationToken);
+    await credentialStore.ClearAsync(CancellationToken.None);
+    state.ForgetControlPlane();
     return Results.NoContent();
 });
 
 app.MapFallbackToFile("index.html");
 
 await app.RunAsync();
+
+// No connection, a timeout, or something other than Ahova answering (a sign-in page of the
+// network, for example, which is not JSON).
+static bool IsRemoteFailure(Exception exception) => exception is HttpRequestException
+    or InvalidOperationException or InvalidDataException or System.Text.Json.JsonException
+    or OperationCanceledException;
 
 static IResult SetupSessionRequired() => Results.Json(new { code = "setup-session-required" },
     statusCode: StatusCodes.Status401Unauthorized);

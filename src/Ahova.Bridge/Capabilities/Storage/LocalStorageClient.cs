@@ -56,7 +56,7 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
             return await remoteStorage.ProcessAsync(capability, request, settings,
                 cancellationToken);
         EnsureMountIdentity(settings);
-        var root = Path.GetFullPath(settings.StorageRootPath);
+        var root = Root(settings);
         var path = Resolve(root, request.RelativePath);
         return capability switch
         {
@@ -143,12 +143,23 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
                 throw new LocalStorageException("storage-file-exists");
             return new(request.RelativePath, bytes.LongLength, checksum);
         }
+        // Checked before anything is created, so a link can never make Bridge add folders
+        // outside the family folder, and again in case one appeared meanwhile.
+        RejectLinks(root, Path.GetDirectoryName(path)!);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         RejectLinks(root, Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Guid.NewGuid():N}.incoming";
         try
         {
-            await File.WriteAllBytesAsync(temporary, bytes, cancellationToken);
+            // Ahova records the file as stored as soon as this returns, so it must be on
+            // the disk and not only in memory.
+            await using (var output = new FileStream(temporary, FileMode.CreateNew,
+                FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
+            {
+                await output.WriteAsync(bytes, cancellationToken);
+                await output.FlushAsync(cancellationToken);
+                output.Flush(flushToDisk: true);
+            }
             File.Move(temporary, path, request.Overwrite);
         }
         finally
@@ -186,7 +197,7 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
     private static void RejectLinks(string root, string path)
     {
         var current = new DirectoryInfo(path);
-        while (current.Exists)
+        while (true)
         {
             if (current.LinkTarget is not null)
                 throw new LocalStorageException("storage-link-rejected");
@@ -195,13 +206,16 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
         }
     }
 
+    private static string Root(BridgeEditableSettings settings) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.StorageRootPath));
+
     private static string Sha256(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
             .ToLowerInvariant();
 
     private void EnsureMountIdentity(BridgeEditableSettings settings)
     {
-        var root = Path.GetFullPath(settings.StorageRootPath);
+        var root = Root(settings);
         if (!Directory.Exists(root))
         {
             if (settings.StorageReadOnly)
@@ -227,8 +241,9 @@ internal sealed class LocalStorageClient(BridgeRuntimeConfiguration configuratio
         }
         if (string.IsNullOrWhiteSpace(observed))
         {
-            if (settings.StorageReadOnly)
-                throw new LocalStorageException("storage-mount-not-initialized");
+            // An existing archive opened read-only is never written to, not even for the
+            // marker. Its identity is recorded once Bridge may write there.
+            if (settings.StorageReadOnly) return;
             observed = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
                 .ToLowerInvariant();
             WriteProtected(rootMarker, observed);

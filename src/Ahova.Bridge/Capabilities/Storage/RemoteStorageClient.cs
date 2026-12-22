@@ -25,9 +25,15 @@ internal sealed class RemoteStorageClient(HttpClient httpClient)
         };
     }
 
+    // The worker checks storage between two jobs. A server that accepts the connection and
+    // never answers must not keep the family's other work waiting.
+    internal static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(5);
+
     public async Task<bool> IsHealthyAsync(BridgeEditableSettings settings,
         CancellationToken cancellationToken)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(HealthTimeout);
         try
         {
             using var request = settings.StorageProvider == "webdav"
@@ -37,16 +43,34 @@ internal sealed class RemoteStorageClient(HttpClient httpClient)
                     [], DateTimeOffset.UtcNow);
             if (settings.StorageProvider == "webdav")
                 request.Headers.TryAddWithoutValidation("Depth", "0");
-            using var response = await httpClient.SendAsync(request, cancellationToken);
+            using var response = await httpClient.SendAsync(request,
+                HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (settings.StorageProvider == "s3"
+                && response.StatusCode == HttpStatusCode.Forbidden)
+                return await CanReachPrefixAsync(settings, timeout.Token);
             return response.IsSuccessStatusCode
                 || settings.StorageProvider == "webdav"
                     && response.StatusCode == HttpStatusCode.MultiStatus;
         }
         catch (Exception exception) when (exception is HttpRequestException
-            or TaskCanceledException or UriFormatException)
+            or OperationCanceledException or UriFormatException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return false;
         }
+    }
+
+    // A key restricted to one folder may not inspect the bucket itself. Looking for an
+    // object that is not there answers "not found" only when the key works in that folder.
+    private async Task<bool> CanReachPrefixAsync(BridgeEditableSettings settings,
+        CancellationToken cancellationToken)
+    {
+        using var request = S3Request(HttpMethod.Head, S3Uri(settings,
+            SafeKey(settings.StoragePrefix, "ahova-bridge-health-check")), settings, [],
+            DateTimeOffset.UtcNow);
+        using var response = await httpClient.SendAsync(request,
+            HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound;
     }
 
     private async Task<LocalStorageJobResult> ProcessWebDavAsync(string capability,

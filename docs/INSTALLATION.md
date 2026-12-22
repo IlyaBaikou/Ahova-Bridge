@@ -72,6 +72,13 @@ $env:AHOVA_BRIDGE_INSTALL_DIR = "D:\Ahova\Bridge"
 irm https://raw.githubusercontent.com/IlyaBaikou/Ahova-Bridge/main/scripts/install.ps1 | iex
 ```
 
+Windows may refuse to run the installed helper with "running scripts is disabled on this system". That is
+its default policy, and the installer does not change it. Run the helper like this instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\ahova-bridge.ps1 open
+```
+
 ## Complete the local wizard
 
 The wizard is locked. It opens only with the **setup token**, a random value kept in Bridge's
@@ -95,8 +102,8 @@ Open the page and complete all four steps:
    a one-time code, and paste it into the wizard. The code expires after ten minutes and works once.
 5. **Verify readiness.** Wait until pairing, Ahova contact, and every enabled capability show healthy.
 
-The wizard automatically uses English, Russian, or Belarusian from the browser. The language can also
-be changed at the top of the page.
+The wizard uses the browser's language when it is one of the 15 supported ones. The language can also be
+changed at the top of the page.
 
 Cancelling or failing step 3 does not select Bridge as the family's storage. One Bridge installation is
 paired with one Ahova Family Workspace. Revoke or unpair it before moving the state to another family.

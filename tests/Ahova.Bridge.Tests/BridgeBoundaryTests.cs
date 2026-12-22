@@ -291,6 +291,58 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AnExistingReadOnlyArchiveWorksWithoutBridgeWritingToIt()
+    {
+        var storageRoot = Path.Combine(stateDirectory, "existing-archive");
+        Directory.CreateDirectory(storageRoot);
+        await File.WriteAllTextAsync(Path.Combine(storageRoot, "existing.bin"), "archive");
+        await using var factory = Factory(storageRoot: storageRoot, storageReadOnly: true);
+        _ = factory.CreateClient();
+        // Saved in the wizard before the operator restricted the folder on this computer.
+        var configuration = factory.Services.GetRequiredService<BridgeRuntimeConfiguration>();
+        await configuration.UpdateAsync(new ConfigureBridgeRequest("https://api.example.test",
+            10, 30, false, "ollama", "http://host.docker.internal:11434/v1/", [], true,
+            storageRoot, false, 5_000_000, 30), CancellationToken.None);
+
+        var healthy = await factory.Services.GetRequiredService<ILocalStorageClient>()
+            .IsHealthyAsync(CancellationToken.None);
+        var read = await factory.Services.GetRequiredService<IBridgeJobProcessor>()
+            .ProcessAsync(new BridgeJobEnvelope(Guid.NewGuid(), "archive-lease", "storage.read",
+                JsonSerializer.SerializeToElement(new { relativePath = "existing.bin" }),
+                DateTimeOffset.UtcNow.AddMinutes(1)), CancellationToken.None);
+
+        Assert.True(configuration.Snapshot().StorageReadOnly);
+        Assert.True(healthy);
+        Assert.Equal("completed", read.Outcome);
+        Assert.Equal(["existing.bin"], Directory.EnumerateFileSystemEntries(storageRoot)
+            .Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task ALinkInsideTheFamilyFolderNeverCreatesFoldersOutsideIt()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var storageRoot = Path.Combine(stateDirectory, "linked-files");
+        var outside = Path.Combine(stateDirectory, "outside");
+        Directory.CreateDirectory(storageRoot);
+        Directory.CreateDirectory(outside);
+        Directory.CreateSymbolicLink(Path.Combine(storageRoot, "workspace"), outside);
+        await using var factory = Factory(storageRoot: storageRoot);
+        _ = factory.CreateClient();
+
+        var result = await factory.Services.GetRequiredService<IBridgeJobProcessor>()
+            .ProcessAsync(new BridgeJobEnvelope(Guid.NewGuid(), "link-lease", "storage.write",
+                JsonSerializer.SerializeToElement(new
+                {
+                    relativePath = "workspace/2026/file.bin",
+                    contentBase64 = Convert.ToBase64String("synthetic"u8),
+                }), DateTimeOffset.UtcNow.AddMinutes(1)), CancellationToken.None);
+
+        Assert.Equal("failed", result.Outcome);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
+    }
+
+    [Fact]
     public async Task RepeatedWriteOfTheSameBytesSucceedsAndDifferentBytesAreRefused()
     {
         var storageRoot = Path.Combine(stateDirectory, "repeat-files");
@@ -319,7 +371,7 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ReadResultsAreNeverWrittenToTheStateDirectory()
+    public async Task StorageResultsAreNeverWrittenToTheStateDirectory()
     {
         await using var factory = Factory();
         _ = factory.CreateClient();
@@ -329,7 +381,8 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
             relativePath = "workspace/private.bin",
             contentBase64 = "c3ludGhldGljLWZhbWlseS1maWxl",
         });
-        foreach (var capability in new[] { "storage.read", "storage.stat" })
+        foreach (var capability in new[]
+            { "storage.read", "storage.stat", "storage.write", "storage.delete" })
         {
             var job = new BridgeJobEnvelope(Guid.NewGuid(), "read-lease", capability,
                 JsonSerializer.SerializeToElement(new { relativePath = "workspace/private.bin" }),
@@ -345,7 +398,7 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ReceiptsHoldingModelOutputAreErasedSoonWhileWriteReceiptsStay()
+    public async Task ReceiptsHoldingModelOutputAreErasedSoonAndEarlierWriteReceiptsAfterRetention()
     {
         await using var factory = Factory();
         _ = factory.CreateClient();
@@ -355,16 +408,10 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
             JsonSerializer.SerializeToElement(new { input = "synthetic" }),
             DateTimeOffset.UtcNow.AddMinutes(1));
         var freshAnswer = answer with { JobId = Guid.NewGuid() };
-        var write = new BridgeJobEnvelope(Guid.NewGuid(), "write-lease", "storage.write",
-            JsonSerializer.SerializeToElement(new { relativePath = "workspace/kept.bin" }),
-            DateTimeOffset.UtcNow.AddMinutes(1));
         var output = new BridgeJobProcessingResult("completed",
             JsonSerializer.SerializeToElement(new { answer = "synthetic model output" }), null);
-        var stored = new BridgeJobProcessingResult("completed", JsonSerializer.SerializeToElement(
-            new { relativePath = "workspace/kept.bin", sizeBytes = 4, sha256 = "00" }), null);
         await receipts.SaveAsync(answer, output, CancellationToken.None);
         await receipts.SaveAsync(freshAnswer, output, CancellationToken.None);
-        await receipts.SaveAsync(write, stored, CancellationToken.None);
         // Receipts written by an earlier version carry no capability name.
         var legacyRead = Guid.NewGuid();
         var legacyWrite = Guid.NewGuid();
@@ -373,7 +420,7 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(directory, $"{legacyWrite:D}.json"),
             """{"fingerprint":"00","result":{"outcome":"completed","result":{"relativePath":"a.bin","sizeBytes":4,"sha256":"00","contentBase64":null},"safeFailureCode":null},"createdAt":"2026-01-01T00:00:00+00:00"}""");
         var elevenMinutesAgo = DateTime.UtcNow.AddMinutes(-11);
-        foreach (var id in new[] { answer.JobId, write.JobId, legacyRead, legacyWrite })
+        foreach (var id in new[] { answer.JobId, legacyRead, legacyWrite })
             File.SetLastWriteTimeUtc(Path.Combine(directory, $"{id:D}.json"), elevenMinutesAgo);
 
         var removed = await receipts.PruneExpiredAsync(DateTimeOffset.UtcNow.AddDays(-30),
@@ -383,7 +430,6 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
         Assert.Null(await receipts.ReadAsync(answer, CancellationToken.None));
         Assert.False(File.Exists(Path.Combine(directory, $"{legacyRead:D}.json")));
         Assert.NotNull(await receipts.ReadAsync(freshAnswer, CancellationToken.None));
-        Assert.NotNull(await receipts.ReadAsync(write, CancellationToken.None));
         Assert.True(File.Exists(Path.Combine(directory, $"{legacyWrite:D}.json")));
     }
 
@@ -420,21 +466,37 @@ public sealed class BridgeBoundaryTests : IAsyncLifetime
         _ = factory.CreateClient();
         var receipts = factory.Services.GetRequiredService<IBridgeJobReceiptStore>();
         var jobId = Guid.NewGuid();
-        var original = new BridgeJobEnvelope(jobId, "lease-1", "storage.delete",
-            JsonSerializer.SerializeToElement(new { relativePath = "one.bin" }),
+        var original = new BridgeJobEnvelope(jobId, "lease-1", "ai.openai-compatible",
+            JsonSerializer.SerializeToElement(new { input = "one" }),
             DateTimeOffset.UtcNow.AddMinutes(1));
         await receipts.SaveAsync(original, new BridgeJobProcessingResult("completed",
             null, null), CancellationToken.None);
         var changed = original with
         {
             LeaseToken = "lease-2",
-            Payload = JsonSerializer.SerializeToElement(new { relativePath = "two.bin" }),
+            Payload = JsonSerializer.SerializeToElement(new { input = "two" }),
         };
 
         var exception = await Assert.ThrowsAsync<BridgeJobReceiptException>(() =>
             receipts.ReadAsync(changed, CancellationToken.None));
 
         Assert.Equal("job-replay-mismatch", exception.SafeCode);
+    }
+
+    [Fact]
+    public async Task AFailedJobIsTriedAgainInsteadOfRepeatingItsFailure()
+    {
+        await using var factory = Factory();
+        _ = factory.CreateClient();
+        var receipts = factory.Services.GetRequiredService<IBridgeJobReceiptStore>();
+        using var payload = JsonDocument.Parse("{}");
+        var job = new BridgeJobEnvelope(Guid.NewGuid(), "lease", "ai.openai-compatible",
+            payload.RootElement.Clone(), DateTimeOffset.UtcNow.AddMinutes(1));
+
+        await receipts.SaveAsync(job, new BridgeJobProcessingResult("failed", null,
+            "local-ai-timeout"), CancellationToken.None);
+
+        Assert.Null(await receipts.ReadAsync(job, CancellationToken.None));
     }
 
     [Fact]

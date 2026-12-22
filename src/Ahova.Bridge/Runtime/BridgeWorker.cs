@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Ahova.Bridge.Configuration;
 using Ahova.Bridge.ControlPlane;
 using Ahova.Bridge.Jobs;
@@ -14,9 +15,9 @@ internal sealed class BridgeWorker(
     BridgeRuntimeConfiguration configuration,
     ILogger<BridgeWorker> logger) : BackgroundService
 {
-    private static readonly Action<ILogger, Exception?> ControlPlaneUnavailable =
-        LoggerMessage.Define(LogLevel.Warning, new EventId(1, "ControlPlaneUnavailable"),
-            "Bridge control plane is unavailable; retrying without job content.");
+    private static readonly Action<ILogger, string, Exception?> ControlPlaneUnavailable =
+        LoggerMessage.Define<string>(LogLevel.Warning, new EventId(1, "ControlPlaneUnavailable"),
+            "Bridge control plane is unavailable ({Reason}); retrying without job content.");
     private static readonly Action<ILogger, string, Exception?> UnexpectedFailure =
         LoggerMessage.Define<string>(LogLevel.Error, new EventId(2, "WorkerIterationFailed"),
             "Bridge worker iteration failed with {ExceptionType}; continuing without job content.");
@@ -29,17 +30,21 @@ internal sealed class BridgeWorker(
         {
             try
             {
-                await RunOnceAsync(stoppingToken);
+                // Files are requested several at a time and each request lives for a minute:
+                // take the next job at once and only wait when there was none.
+                if (await RunOnceAsync(stoppingToken)) continue;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
             catch (Exception exception) when (exception is HttpRequestException
-                or InvalidOperationException or InvalidDataException or OperationCanceledException)
+                or InvalidOperationException or InvalidDataException or JsonException
+                or OperationCanceledException)
             {
+                // The exception itself names addresses; logs are shared with support.
                 runtimeState.ReportControlPlaneFailure();
-                ControlPlaneUnavailable(logger, exception);
+                ControlPlaneUnavailable(logger, Reason(exception), null);
             }
 #pragma warning disable CA1031 // An unhandled BackgroundService exception stops the host.
             catch (Exception exception)
@@ -61,7 +66,12 @@ internal sealed class BridgeWorker(
         }
     }
 
-    private async Task RunOnceAsync(CancellationToken cancellationToken)
+    private static string Reason(Exception exception) => exception is HttpRequestException http
+        ? http.StatusCode is { } status ? $"HTTP {(int)status}" : http.HttpRequestError.ToString()
+        : exception.GetType().Name;
+
+    /// <summary>Returns whether a job was processed, so more may be waiting.</summary>
+    private async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
         var settings = configuration.Snapshot();
         if (nextReceiptPruneAt <= DateTimeOffset.UtcNow)
@@ -73,7 +83,7 @@ internal sealed class BridgeWorker(
             nextReceiptPruneAt = DateTimeOffset.UtcNow.AddMinutes(5);
         }
         var credential = await credentialStore.ReadAsync(cancellationToken);
-        if (credential is null || string.IsNullOrWhiteSpace(settings.ControlPlaneBaseUrl)) return;
+        if (credential is null || string.IsNullOrWhiteSpace(settings.ControlPlaneBaseUrl)) return false;
         if (credential.ControlPlaneBaseUrl is null)
         {
             // Paired by an earlier version, which did not record the service address.
@@ -106,7 +116,7 @@ internal sealed class BridgeWorker(
         if (job is null)
         {
             runtimeState.ReportHealthy();
-            return;
+            return false;
         }
         BridgeJobProcessingResult? result;
         try
@@ -140,5 +150,6 @@ internal sealed class BridgeWorker(
         await receiptStore.DeleteAsync(job.JobId, cancellationToken);
         if (result.Outcome == "completed") runtimeState.ReportHealthy();
         else runtimeState.ReportFailure(result.SafeFailureCode ?? "job-failed");
+        return true;
     }
 }

@@ -30,8 +30,31 @@ internal sealed class BridgeControlPlaneClient(
     private readonly SemaphoreSlim tokenLock = new(1, 1);
     private string? accessToken;
     private DateTimeOffset accessTokenExpiresAt;
+    private Guid accessTokenInstallationId;
+    // An older service refuses the capability; ask again later, because it may be updated
+    // while this process keeps running.
+    private DateTimeOffset familyModelRefusedUntil;
 
     public async Task<PairInstallationResponse> PairAsync(PairInstallationRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await PairOnceAsync(request, cancellationToken);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode
+            == HttpStatusCode.BadRequest && AdvertisesFamilyModel(request.Capabilities))
+        {
+            // A service older than the capability refuses the whole request. A refused
+            // code is not consumed, so asking once more without it is safe.
+            return await PairOnceAsync(request with
+            {
+                Capabilities = WithoutFamilyModel(request.Capabilities),
+            }, cancellationToken);
+        }
+    }
+
+    private async Task<PairInstallationResponse> PairOnceAsync(PairInstallationRequest request,
         CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync(
@@ -50,13 +73,11 @@ internal sealed class BridgeControlPlaneClient(
         if (!credential.BelongsTo(configuration.Snapshot().ControlPlaneBaseUrl))
             throw new InvalidOperationException(
                 "The Ahova service address changed after pairing. Unpair before using another address.");
-        if (!string.IsNullOrWhiteSpace(accessToken)
-            && accessTokenExpiresAt > DateTimeOffset.UtcNow.AddMinutes(1)) return accessToken;
+        if (CachedToken(credential) is { } cached) return cached;
         await tokenLock.WaitAsync(cancellationToken);
         try
         {
-            if (!string.IsNullOrWhiteSpace(accessToken)
-                && accessTokenExpiresAt > DateTimeOffset.UtcNow.AddMinutes(1)) return accessToken;
+            if (CachedToken(credential) is { } current) return current;
             using var response = await httpClient.PostAsJsonAsync(
                 Endpoint("api/v1/bridge/installations/token"),
                 new IssueInstallationTokenRequest(credential.InstallationId,
@@ -67,6 +88,7 @@ internal sealed class BridgeControlPlaneClient(
                 cancellationToken) ?? throw new InvalidDataException("The token response was empty.");
             accessToken = token.AccessToken;
             accessTokenExpiresAt = token.ExpiresAt;
+            accessTokenInstallationId = credential.InstallationId;
             return token.AccessToken;
         }
         finally
@@ -78,21 +100,31 @@ internal sealed class BridgeControlPlaneClient(
     public async Task SendHeartbeatAsync(InstallationCredential credential,
         BridgeHeartbeatRequest request, CancellationToken cancellationToken)
     {
-        using var message = await AuthorizedAsync(credential, HttpMethod.Post,
-            $"api/v1/bridge/installations/{credential.InstallationId:D}/heartbeat",
-            JsonContent.Create(request), cancellationToken);
-        using var response = await httpClient.SendAsync(message, cancellationToken);
+        var path = $"api/v1/bridge/installations/{credential.InstallationId:D}/heartbeat";
+        if (familyModelRefusedUntil > DateTimeOffset.UtcNow)
+            request = request with { Capabilities = WithoutFamilyModel(request.Capabilities) };
+        using var response = await SendAuthorizedAsync(credential, HttpMethod.Post, path,
+            () => JsonContent.Create(request), cancellationToken);
+        if (response.StatusCode == HttpStatusCode.BadRequest
+            && AdvertisesFamilyModel(request.Capabilities))
+        {
+            // A service older than the capability refuses the whole heartbeat.
+            var reduced = request with { Capabilities = WithoutFamilyModel(request.Capabilities) };
+            using var retried = await SendAuthorizedAsync(credential, HttpMethod.Post, path,
+                () => JsonContent.Create(reduced), cancellationToken);
+            retried.EnsureSuccessStatusCode();
+            familyModelRefusedUntil = DateTimeOffset.UtcNow.AddHours(1);
+            return;
+        }
         response.EnsureSuccessStatusCode();
     }
 
     public async Task<BridgeJobEnvelope?> PollJobAsync(InstallationCredential credential,
         CancellationToken cancellationToken)
     {
-        using var message = await AuthorizedAsync(credential, HttpMethod.Get,
+        using var response = await SendAuthorizedAsync(credential, HttpMethod.Get,
             $"api/v1/bridge/installations/{credential.InstallationId:D}/jobs/next",
             null, cancellationToken);
-        using var response = await httpClient.SendAsync(message,
-            HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NoContent) return null;
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(MaximumJobEnvelopeBytes,
@@ -104,33 +136,68 @@ internal sealed class BridgeControlPlaneClient(
     public async Task CompleteJobAsync(InstallationCredential credential, Guid jobId,
         BridgeJobCompletionRequest request, CancellationToken cancellationToken)
     {
-        using var message = await AuthorizedAsync(credential, HttpMethod.Post,
+        using var response = await SendAuthorizedAsync(credential, HttpMethod.Post,
             $"api/v1/bridge/installations/{credential.InstallationId:D}/jobs/{jobId:D}/complete",
-            JsonContent.Create(request), cancellationToken);
-        using var response = await httpClient.SendAsync(message, cancellationToken);
+            () => JsonContent.Create(request), cancellationToken);
         response.EnsureSuccessStatusCode();
     }
 
     public async Task RevokeInstallationAsync(InstallationCredential credential,
         CancellationToken cancellationToken)
     {
-        using var message = await AuthorizedAsync(credential, HttpMethod.Delete,
+        using var response = await SendAuthorizedAsync(credential, HttpMethod.Delete,
             $"api/v1/bridge/installations/{credential.InstallationId:D}", null,
             cancellationToken);
-        using var response = await httpClient.SendAsync(message, cancellationToken);
         response.EnsureSuccessStatusCode();
-        accessToken = null;
-        accessTokenExpiresAt = default;
+        ForgetToken();
     }
 
-    private async Task<HttpRequestMessage> AuthorizedAsync(InstallationCredential credential,
-        HttpMethod method, string path, HttpContent? content, CancellationToken cancellationToken)
+    // The service may end a token early (the installation was revoked, or its database was
+    // restored). One refused request drops the token and is tried again with a new one, so
+    // a stale token never keeps Bridge disconnected until it would have expired.
+    private async Task<HttpResponseMessage> SendAuthorizedAsync(InstallationCredential credential,
+        HttpMethod method, string path, Func<HttpContent>? content,
+        CancellationToken cancellationToken)
     {
-        var token = await GetAccessTokenAsync(credential, cancellationToken);
-        var request = new HttpRequestMessage(method, Endpoint(path)) { Content = content };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return request;
+        var response = await SendOnceAsync();
+        if (response.StatusCode != HttpStatusCode.Unauthorized) return response;
+        response.Dispose();
+        ForgetToken();
+        return await SendOnceAsync();
+
+        async Task<HttpResponseMessage> SendOnceAsync()
+        {
+            var token = await GetAccessTokenAsync(credential, cancellationToken);
+            using var request = new HttpRequestMessage(method, Endpoint(path))
+            {
+                Content = content?.Invoke(),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+        }
     }
+
+    // A token proves one installation. After unpairing and pairing again the worker keeps
+    // this client, so the cached token must never be used for the new installation.
+    private string? CachedToken(InstallationCredential credential) =>
+        accessTokenInstallationId == credential.InstallationId
+        && !string.IsNullOrWhiteSpace(accessToken)
+        && accessTokenExpiresAt > DateTimeOffset.UtcNow.AddMinutes(1) ? accessToken : null;
+
+    private void ForgetToken()
+    {
+        accessToken = null;
+        accessTokenExpiresAt = default;
+        accessTokenInstallationId = default;
+    }
+
+    private static bool AdvertisesFamilyModel(IReadOnlyList<string> capabilities) =>
+        capabilities.Contains(BridgeCapabilities.FamilyModel, StringComparer.Ordinal);
+
+    private static string[] WithoutFamilyModel(IReadOnlyList<string> capabilities) =>
+        capabilities.Where(value => !string.Equals(value, BridgeCapabilities.FamilyModel,
+            StringComparison.Ordinal)).ToArray();
 
     private Uri Endpoint(string path)
     {

@@ -49,10 +49,9 @@ models, mounted storage, WebDAV/S3 services, and model output are untrusted depe
   worker's last observation;
 - the wizard is served with a hash-based Content-Security-Policy, `frame-ancestors 'none'`, and
   `nosniff`;
-- crash-safe local job receipts so a failed completion request cannot repeat a write or model call;
-  read and inspect results are never written to a receipt, a receipt holding model output is erased
-  ten minutes after it was written (the sweep runs every five minutes, so within about fifteen),
-  and write/delete receipts hold only a path, size, and checksum;
+- crash-safe local receipts for finished model answers, so a failed completion request cannot repeat a
+  model call; they are erased within about fifteen minutes. Storage jobs have no receipt: repeating a
+  write finds its own identical file, repeating a delete finds nothing, and different bytes are refused;
 - a repeated write of identical bytes reports the stored file instead of failing, so a lost completion
   cannot strand a family file without a record; different bytes at the same path are still refused;
 - the Ahova control plane relays job content only while a job is in flight: it erases a payload when the

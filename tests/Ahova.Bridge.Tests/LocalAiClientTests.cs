@@ -62,6 +62,59 @@ public sealed class LocalAiClientTests : IDisposable
     }
 
     [Fact]
+    public async Task ARequestedModelOutsideTheFamilysListIsAnsweredWithTheFamilysOwnModel()
+    {
+        var handler = new RecordingHandler(_ => Json(HttpStatusCode.OK,
+            "{\"message\":{\"content\":\"{}\"},\"done\":true}"));
+        using var configuration = Configuration("ollama", "http://localhost:11434/v1/");
+        var client = new OpenAiCompatibleLocalAiClient(new HttpClient(handler), configuration);
+        using var schema = JsonDocument.Parse("{\"type\":\"object\"}");
+
+        var result = await client.CompleteAsync(Request(schema.RootElement.Clone()) with
+        {
+            Model = "vendor/managed-model",
+        }, CancellationToken.None);
+
+        Assert.Equal("test-model", result.Model);
+        using var body = JsonDocument.Parse(Assert.Single(handler.Requests).Body);
+        Assert.Equal("test-model", body.RootElement.GetProperty("model").GetString());
+        Assert.False(body.RootElement.GetProperty("think").GetBoolean());
+    }
+
+    [Fact]
+    public void OllamaIsAskedForAContextThatFitsTheWholePrompt()
+    {
+        using var schema = JsonDocument.Parse("{}");
+        var request = Request(schema.RootElement.Clone());
+
+        var small = OpenAiCompatibleLocalAiClient.ContextTokens("Answer.", request);
+        var latin = OpenAiCompatibleLocalAiClient.ContextTokens(new string('a', 30_000), request);
+        var cyrillic = OpenAiCompatibleLocalAiClient.ContextTokens(new string('я', 30_000), request);
+        var endless = OpenAiCompatibleLocalAiClient.ContextTokens(new string('я', 900_000), request);
+
+        Assert.Equal(8192, small);
+        Assert.Equal(12_288, latin);
+        Assert.Equal(24_576, cyrillic);
+        Assert.Equal(32_768, endless);
+    }
+
+    [Theory]
+    [InlineData("ollama", "{\"message\":{\"content\":\"{\\\"answer\\\":\"},\"done_reason\":\"length\"}")]
+    [InlineData("lm-studio", "{\"choices\":[{\"message\":{\"content\":\"{\"},\"finish_reason\":\"length\"}]}")]
+    public async Task AnAnswerThatRanOutOfRoomIsNamedAsSuch(string provider, string body)
+    {
+        var handler = new RecordingHandler(_ => Json(HttpStatusCode.OK, body));
+        using var configuration = Configuration(provider, "http://localhost:1234/v1/");
+        var client = new OpenAiCompatibleLocalAiClient(new HttpClient(handler), configuration);
+        using var schema = JsonDocument.Parse("{\"type\":\"object\"}");
+
+        var failure = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(
+            Request(schema.RootElement.Clone()), CancellationToken.None));
+
+        Assert.Equal("local-ai-output-truncated", failure.SafeCode);
+    }
+
+    [Fact]
     public async Task DiscoveryFindsOllamaAndReturnsBoundedModelNames()
     {
         var handler = new RecordingHandler(request => request.RequestUri?.AbsolutePath == "/api/tags"
