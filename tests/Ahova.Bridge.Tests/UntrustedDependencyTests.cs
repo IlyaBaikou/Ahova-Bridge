@@ -189,6 +189,29 @@ public sealed class UntrustedDependencyTests : IDisposable
         Assert.False(worker.ExecuteTask!.IsFaulted);
     }
 
+    [Theory]
+    [InlineData(2200, 0, 1000)]
+    [InlineData(0, 1500, 10_000)]
+    public async Task TimeTheServiceSpentWaitingForWorkCountsAsThePause(int heldMilliseconds,
+        int leastGap, int greatestGap)
+    {
+        using var configuration = Configuration("ollama", "mounted");
+        var controlPlane = new HoldingControlPlane(TimeSpan.FromMilliseconds(heldMilliseconds));
+        var credentials = new FixedCredentialStore();
+        using var worker = new BridgeWorker(credentials, controlPlane,
+            new ThrowingProcessor(), new MemoryReceiptStore(),
+            new BridgeRuntimeState(credentials, configuration, new ThrowingAi(),
+                new ThrowingStorage()),
+            configuration, NullLogger<BridgeWorker>.Instance);
+
+        await worker.StartAsync(CancellationToken.None);
+        var gap = await controlPlane.Gap.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await worker.StopAsync(CancellationToken.None);
+
+        // A service that answers at once is asked again only after the configured interval.
+        Assert.InRange(gap.TotalMilliseconds, leastGap, greatestGap);
+    }
+
     [Fact]
     public async Task CredentialFromAnEarlierVersionIsBoundToItsServiceBeforeTheSecretIsUsed()
     {
@@ -427,6 +450,36 @@ public sealed class UntrustedDependencyTests : IDisposable
             Task.CompletedTask;
         public Task<int> PruneExpiredAsync(DateTimeOffset olderThan,
             CancellationToken cancellationToken) => Task.FromResult(0);
+    }
+
+    private sealed class HoldingControlPlane(TimeSpan held) : IBridgeControlPlaneClient
+    {
+        private long answeredAt;
+        public TaskCompletionSource<TimeSpan> Gap { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<BridgeJobEnvelope?> PollJobAsync(InstallationCredential credential,
+            CancellationToken cancellationToken)
+        {
+            if (answeredAt != 0)
+                Gap.TrySetResult(System.Diagnostics.Stopwatch.GetElapsedTime(answeredAt));
+            await Task.Delay(held, cancellationToken);
+            answeredAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            return null;
+        }
+
+        public Task<PairInstallationResponse> PairAsync(PairInstallationRequest request,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<string> GetAccessTokenAsync(InstallationCredential credential,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task SendHeartbeatAsync(InstallationCredential credential,
+            BridgeHeartbeatRequest request, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+        public Task CompleteJobAsync(InstallationCredential credential, Guid jobId,
+            BridgeJobCompletionRequest request, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+        public Task RevokeInstallationAsync(InstallationCredential credential,
+            CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class FlakyControlPlane : IBridgeControlPlaneClient

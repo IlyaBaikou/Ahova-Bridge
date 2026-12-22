@@ -27,6 +27,9 @@ internal sealed class BridgeControlPlaneClient(
     BridgeRuntimeConfiguration configuration) : IBridgeControlPlaneClient, IDisposable
 {
     private const long MaximumJobEnvelopeBytes = 8 * 1024 * 1024;
+    // The service may keep the request open until there is work, so a photo opens at once
+    // instead of at the next poll. A service that does not know the parameter ignores it.
+    private const int PollWaitSeconds = 20;
     private readonly SemaphoreSlim tokenLock = new(1, 1);
     private string? accessToken;
     private DateTimeOffset accessTokenExpiresAt;
@@ -123,7 +126,7 @@ internal sealed class BridgeControlPlaneClient(
         CancellationToken cancellationToken)
     {
         using var response = await SendAuthorizedAsync(credential, HttpMethod.Get,
-            $"api/v1/bridge/installations/{credential.InstallationId:D}/jobs/next",
+            $"api/v1/bridge/installations/{credential.InstallationId:D}/jobs/next?waitSeconds={PollWaitSeconds}",
             null, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NoContent) return null;
         response.EnsureSuccessStatusCode();

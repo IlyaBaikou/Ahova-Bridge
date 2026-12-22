@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Ahova.Bridge.Configuration;
 using Ahova.Bridge.ControlPlane;
@@ -28,11 +29,15 @@ internal sealed class BridgeWorker(
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            var startedAt = Stopwatch.GetTimestamp();
+            var waited = TimeSpan.Zero;
             try
             {
                 // Files are requested several at a time and each request lives for a minute:
                 // take the next job at once and only wait when there was none.
                 if (await RunOnceAsync(stoppingToken)) continue;
+                // Time the service already spent waiting for work counts as the pause.
+                waited = Stopwatch.GetElapsedTime(startedAt);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -56,8 +61,9 @@ internal sealed class BridgeWorker(
             }
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(
-                    configuration.Snapshot().PollIntervalSeconds), stoppingToken);
+                var pause = TimeSpan.FromSeconds(configuration.Snapshot().PollIntervalSeconds)
+                    - waited;
+                if (pause > TimeSpan.Zero) await Task.Delay(pause, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
